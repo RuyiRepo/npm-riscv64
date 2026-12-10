@@ -21,7 +21,8 @@ BUN="$TC/bun"
 ROOT="$PWD"
 PKG=packages/tlon-skill
 VERSION="$("$BUN" -p "require('./$PKG/package.json').version")"
-want="$(basename "${RECIPE_DIR:?RECIPE_DIR is not set}")"
+# CI exports RECIPE_DIR to the test step only; the repository is mounted at /w in the build container.
+want="$(basename "${RECIPE_DIR:-/w/packages/tlon-skill/0.9.2}")"
 [ "$VERSION" = "$want" ] || { echo "ERROR: checkout is tlon-skill $VERSION, recipe is $want" >&2; exit 1; }
 
 # The packages scripts/main.ts imports: tlon-skill itself and the workspace package @tloncorp/api it resolves to.
