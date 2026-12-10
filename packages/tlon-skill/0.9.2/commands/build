@@ -9,9 +9,9 @@ set -euo pipefail
 
 # The compiler: our riscv64 bun (see .stat), pinned by sha256.
 BUN_VERSION=1.4.5
-BUN_SHA256=c0c998453ffd67f2bf2ff4776f951e9e37ca94bc59a84d9feb02c6eafe581f09
+BUN_SHA256=1b6c2261e0584776aa6f01d9682f247cbe199da9fbc28b5b98c09cc81c588f21
 TC="$(mktemp -d)"
-curl -fsSL -o "$TC/bun.tar.gz" "https://github.com/HNO3Miracle/bun-riscv64/releases/download/v${BUN_VERSION}/bun-linux-riscv64-${BUN_VERSION}.tar.gz"
+curl -fsSL -o "$TC/bun.tar.gz" "https://github.com/HNO3Miracle/bun-riscv64/releases/download/v${BUN_VERSION}/bun-linux-riscv64-${BUN_VERSION}-r2.tar.gz"
 echo "$BUN_SHA256  $TC/bun.tar.gz" | sha256sum -c -
 tar -xzf "$TC/bun.tar.gz" -C "$TC" --strip-components=1
 export LD_LIBRARY_PATH="$TC/lib"
