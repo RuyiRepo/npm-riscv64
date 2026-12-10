@@ -53,3 +53,11 @@ npm_publish:
     registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
     token_env: NODE_AUTH_TOKEN
     auth: basic
+
+# The published packages are installed from the group registry and run on real riscv64
+# (commands/verify). The publish job renders this for every recipe.
+physical:
+  registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-group
+  auth: none
+  source: registry
+  variants: [glibc]
