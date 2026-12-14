@@ -259,6 +259,10 @@ publish_pkg() {
   return 0
 }
 
+# One package may be rejected while the others are fine; the step keeps going and
+# reports the count. See generate_publish for why the attempts are independent.
+failed=0
+
 # Credentials first: publishing may need auth before it can answer.
 @@AUTH@@
 
@@ -266,4 +270,9 @@ publish_pkg() {
 # through optionalDependencies.
 @@SPECS@@
 
+if [ "$failed" -ne 0 ]; then
+  log "$failed package(s) of @@IDENT@@ did not publish; the rest were delivered"
+  log "publishing is idempotent: re-run this step to deliver what is missing"
+  exit 1
+fi
 log "publish finished for @@IDENT@@"

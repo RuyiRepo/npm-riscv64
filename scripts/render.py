@@ -638,10 +638,22 @@ def generate_publish(
         seen_auth.add(key)
         auth_lines.append(f'setup_auth "{registry}" "{token_env}" "{auth_kind}"')
 
+    # Each package gets its own attempt, and a failure does not stop the next one. The
+    # step still fails at the end (the template counts the failures), which is what keeps
+    # the report honest - but one rejection by the registry no longer leaves a recipe
+    # half-delivered: the packages are independent uploads, publishing is idempotent
+    # (`--force`, read back after the fact), and the wrapper that names a platform package
+    # is no worse delivered than not delivered when that platform is missing. `if` is the
+    # spelling `set -e` allows for a command whose failure is being collected.
     spec_blocks: list[str] = []
     for spec in specs:
         body = json.dumps(spec, indent=2, ensure_ascii=False, sort_keys=True)
-        spec_blocks.append("publish_pkg <<'PUBLISH_SPEC'\n" + body + "\nPUBLISH_SPEC")
+        block = (
+            "if publish_pkg <<'PUBLISH_SPEC'\n"
+            + body
+            + "\nPUBLISH_SPEC\nthen\n  :\nelse\n  failed=$((failed + 1))\nfi"
+        )
+        spec_blocks.append(block)
 
     template = publish_template_source()
     template = template.replace("@@AUTH_FN@@", auth_function_source().rstrip("\n"))

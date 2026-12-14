@@ -1222,6 +1222,119 @@ class PublishDryRunVariantTests(unittest.TestCase):
         self.assertIn("missing package directory: src/out/binding-musl", result.stdout)
 
 
+class PublishFailureIsolationTests(unittest.TestCase):
+    """One rejected upload must not leave a recipe half-delivered.
+
+    The packages of a recipe are separate uploads, and the step used to abandon the
+    rest on the first failure - a registry PUT that failed on the platform package left
+    the wrapper undelivered and the job red, so nothing was released for that recipe.
+    Now every package gets its attempt, the step reports the count and still fails.
+    """
+
+    STUB_NPM = """#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  pack)
+    printf '%s' "${STUB_PACK_JSON:?}"
+    ;;
+  publish)
+    if [ -n "${STUB_FAIL_DIR:-}" ] && [ "$2" = "$STUB_FAIL_DIR" ]; then
+      echo "npm error code E500" >&2
+      exit 1
+    fi
+    printf '%s\n' "$2" >> "${STUB_PUBLISHED_LOG:?}"
+    ;;
+  view)
+    printf '%s' "${STUB_VIEW_JSON:?}"
+    ;;
+  *) echo "stub npm: unexpected command $1" >&2; exit 1 ;;
+esac
+"""
+
+    def _workspace(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        recipe_dir = root / "packages/demo/1.0.0"
+        recipe_dir.mkdir(parents=True)
+        entries = []
+        for name, directory in (("@demo/one", "out/one"), ("@demo/two", "out/two")):
+            entries.append({
+                "role": "binding", "name": name, "version": "1.0.0", "dir": directory,
+                "os": "linux", "cpu": "riscv64", "libc": "glibc", "main": "x.node",
+                "manifest_shape": "generated",
+                "registry": "https://registry.example.net/repository/npm-local",
+                "token_env": "NODE_AUTH_TOKEN",
+            })
+        recipe = {
+            "upstream": {"repo": "https://github.com/example/demo", "ref": "v1.0.0"},
+            "artifacts": {"path": "*.node"},
+            "npm_publish": entries,
+        }
+        target = rl.Target(pkg="demo", ver="1.0.0", path=recipe_dir)
+        script = render.generate_publish(recipe, target, "*.node", recipe_dir)
+        steps = root / "steps"
+        steps.mkdir()
+        (steps / "publish.sh").write_text(script, encoding="utf-8")
+        shutil.copy(REPO_ROOT / "scripts" / "publish_manifest.mjs", steps / "manifest.mjs")
+        for directory in ("one", "two"):
+            package = root / "src" / "out" / directory
+            package.mkdir(parents=True)
+            (package / "x.node").write_text("elf\n", encoding="utf-8")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "npm"
+        stub.write_text(self.STUB_NPM, encoding="utf-8")
+        stub.chmod(0o755)
+        return root, bin_dir
+
+    def _run(self, root, bin_dir, fail_dir=None):
+        env = {
+            "PATH": "%s:%s" % (bin_dir, os.environ.get("PATH", "")),
+            "HOME": str(root / "home"),
+            "SRC_DIR": "src",
+            "STUB_PACK_JSON": json.dumps({"demo": {
+                "name": "demo", "version": "1.0.0", "filename": "demo-1.0.0.tgz",
+                "integrity": "sha512-" + "A" * 64, "shasum": "a" * 40,
+                "size": 1234, "unpackedSize": 4096, "files": [{"path": "x.node"}],
+            }}),
+            "STUB_VIEW_JSON": json.dumps({
+                "name": "demo", "version": "1.0.0",
+                "dist": {"integrity": "sha512-" + "A" * 64,
+                         "tarball": "https://registry.example.net/demo-1.0.0.tgz"},
+            }),
+            "STUB_PUBLISHED_LOG": str(root / "published.txt"),
+        }
+        if fail_dir is not None:
+            env["STUB_FAIL_DIR"] = fail_dir
+        return subprocess.run(
+            ["bash", "steps/publish.sh"], cwd=root, env=env,
+            capture_output=True, text=True,
+        )
+
+    def test_a_rejected_package_does_not_block_the_next_one(self):
+        root, bin_dir = self._workspace()
+        # Resolved the way the step passes it: an absolute path.
+        one = str((root / "src" / "out" / "one").resolve())
+        result = self._run(root, bin_dir, fail_dir=one)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        published = (root / "published.txt").read_text(encoding="utf-8")
+        self.assertIn("out/two", published, "the second package was never attempted")
+        self.assertNotIn("out/one\n", published)
+        self.assertIn("publish failed: @demo/one@1.0.0", result.stdout)
+        # The step still ends red, and says what is missing.
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("1 package(s) of demo@1.0.0 did not publish", result.stdout)
+
+    def test_a_healthy_run_reports_no_failures(self):
+        root, bin_dir = self._workspace()
+        result = self._run(root, bin_dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        published = (root / "published.txt").read_text(encoding="utf-8")
+        self.assertIn("out/one", published)
+        self.assertIn("out/two", published)
+        self.assertIn("publish finished for demo@1.0.0", result.stdout)
+
+
 class PublishDryRunWiringTests(unittest.TestCase):
     """The rendered action has to carry the dry run, for every recipe.
 

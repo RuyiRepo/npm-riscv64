@@ -288,12 +288,16 @@ publish_pkg() {
   return 0
 }
 
+# One package may be rejected while the others are fine; the step keeps going and
+# reports the count. See generate_publish for why the attempts are independent.
+failed=0
+
 # Credentials first: publishing may need auth before it can answer.
 setup_auth "https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/" "NODE_AUTH_TOKEN" "basic"
 
 # Publish order: platform packages first, then the package that references them
 # through optionalDependencies.
-publish_pkg <<'PUBLISH_SPEC'
+if publish_pkg <<'PUBLISH_SPEC'
 {
   "allow_overwrite": false,
   "base": {
@@ -312,5 +316,15 @@ publish_pkg <<'PUBLISH_SPEC'
   "version": "4.2.0"
 }
 PUBLISH_SPEC
+then
+  :
+else
+  failed=$((failed + 1))
+fi
 
+if [ "$failed" -ne 0 ]; then
+  log "$failed package(s) of bufferutil@4.2.0 did not publish; the rest were delivered"
+  log "publishing is idempotent: re-run this step to deliver what is missing"
+  exit 1
+fi
 log "publish finished for bufferutil@4.2.0"
