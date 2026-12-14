@@ -1609,6 +1609,55 @@ class ManifestGenerationTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.manifest(), bytes_after_first)
 
+    def test_upstream_shape_keeps_upstreams_other_platforms(self):
+        self.write_manifest({
+            "name": "@demo/widget", "version": "1.0.0",
+            "optionalDependencies": {"@demo/widget-linux-x64": "1.0.0",
+                                     "@demo/widget-darwin-arm64": "1.0.0"},
+        })
+        result = self.prepare(self.spec(manifest="upstream",
+                                        optional={"@demo/widget-linux-riscv64": "1.0.0"}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.manifest()["optionalDependencies"], {
+            "@demo/widget-linux-x64": "1.0.0",
+            "@demo/widget-darwin-arm64": "1.0.0",
+            "@demo/widget-linux-riscv64": "1.0.0",
+        })
+
+    def test_optional_dependencies_replace_drops_the_foreign_platforms(self):
+        # npm counts an optional dependency it cannot install as a failed optional
+        # dependency, and npm 9 then creates no node_modules/.bin links at all - which is
+        # how `@tloncorp/tlon-skill` installed on riscv64 ended up without `.bin/tlon`.
+        # A recipe that says its package targets one platform keeps only its own.
+        self.write_manifest({
+            "name": "@demo/widget", "version": "1.0.0",
+            "optionalDependencies": {"@demo/widget-linux-x64": "1.0.0",
+                                     "@demo/widget-darwin-arm64": "1.0.0"},
+        })
+        result = self.prepare(self.spec(manifest="upstream",
+                                        optional={"@demo/widget-linux-riscv64": "1.0.0"},
+                                        optional_replace=True))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.manifest()["optionalDependencies"],
+                         {"@demo/widget-linux-riscv64": "1.0.0"})
+        self.assertIn("dropped 2 foreign platform(s)", result.stdout)
+
+    def test_optional_dependencies_replace_is_idempotent(self):
+        manifest = {
+            "name": "@demo/widget", "version": "1.0.0",
+            "optionalDependencies": {"@demo/widget-linux-x64": "1.0.0"},
+        }
+        self.write_manifest(manifest)
+        spec = self.spec(manifest="upstream",
+                         optional={"@demo/widget-linux-riscv64": "1.0.0"},
+                         optional_replace=True)
+        first = self.prepare(spec)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        bytes_after_first = (self.dir / "package.json").read_bytes()
+        second = self.prepare(spec)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual((self.dir / "package.json").read_bytes(), bytes_after_first)
+
     def test_upstream_shape_touches_only_what_the_recipe_declares(self):
         self.write_manifest({"name": "@demo/widget", "version": "1.0.0", "main": "widget.js"})
         result = self.prepare(self.spec(manifest="upstream", main="widget.node",
@@ -1805,6 +1854,18 @@ class PublishValidationTests(unittest.TestCase):
                 "overlay": ["prebuilds/linux-riscv64"],
             }])
         self.assertTrue(any("must end with 'demo-1.0.0.tgz'" in p for p in problems))
+
+    def test_optional_dependencies_replace_must_be_a_bool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = self._problems(Path(tmp), [{
+                "role": "main", "name": "demo", "version": "1.0.0", "dir": ".",
+                "optional_dependencies": ["@demo/demo-linux-riscv64"],
+                "optional_dependencies_replace": "yes",
+            }, {
+                "role": "binary", "name": "@demo/demo-linux-riscv64", "version": "1.0.0",
+                "dir": ".", "os": "linux", "cpu": "riscv64", "main": "x.node",
+            }])
+        self.assertIn("optional_dependencies_replace must be true or false", " ".join(problems))
 
     def test_base_needs_an_integrity(self):
         with tempfile.TemporaryDirectory() as tmp:

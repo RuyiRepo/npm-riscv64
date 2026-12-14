@@ -1068,6 +1068,12 @@ def _validate_publish_entries(target: Target, publish: Iterable) -> list[str]:
         if not isinstance(deps, list) or not deps:
             problems.append(f"npm_publish[{index}].optional_dependencies must be a non-empty list")
             continue
+        replace = entry.get("optional_dependencies_replace")
+        if replace is not None and not isinstance(replace, bool):
+            problems.append(
+                f"npm_publish[{index}].optional_dependencies_replace must be true or false "
+                "(omit it to keep upstream's other platforms)"
+            )
         if entry.get("role") != "main":
             problems.append(
                 f"npm_publish[{index}].optional_dependencies belongs on the main package "

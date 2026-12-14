@@ -147,7 +147,33 @@ if (mode === "--prepare") {
   }
 
   const hasOptional = Object.keys(spec.optional || {}).length > 0;
-  if (hasOptional) {
+  if (hasOptional && spec.optional_replace) {
+    // The recipe says this package targets one platform: upstream's other platform
+    // packages are not merely useless here, they break the install. npm records every
+    // optional dependency it cannot install as a failed optional dependency, and npm 9
+    // then creates no node_modules/.bin links at all - so `@tloncorp/tlon-skill` installed
+    // on riscv64 came up without `.bin/tlon` (npm 10 stopped doing this; the hardware
+    // runner still runs 9.2.0). Listing only what this recipe publishes keeps the install
+    // clean on every npm, and stops the consumer from fetching manifests for binaries it
+    // can never use.
+    const before = { ...(pkg.optionalDependencies || {}) };
+    const dropped = Object.keys(before).filter((name) => !(name in spec.optional));
+    const retargeted = Object.entries(spec.optional).filter(
+      ([name, version]) => before[name] !== version
+    );
+    pkg.optionalDependencies = { ...spec.optional };
+    if (dropped.length) {
+      changes.push("optionalDependencies dropped " + dropped.join(", "));
+    }
+    for (const [depName, depVersion] of retargeted) {
+      changes.push("optionalDependencies " + depName + "@" + depVersion);
+    }
+    console.log(
+      "[publish] optionalDependencies replaced with " +
+        Object.keys(spec.optional).join(", ") +
+        (dropped.length ? " (dropped " + dropped.length + " foreign platform(s))" : "")
+    );
+  } else if (hasOptional) {
     const upstreamDeps = { ...(pkg.optionalDependencies || {}) };
     const upstreamNames = Object.keys(upstreamDeps);
     pkg.optionalDependencies = { ...upstreamDeps };

@@ -519,6 +519,13 @@ def _publish_spec(entry: dict, entries: list[dict], recipe_dir: Path | str) -> d
                 break
     if optional:
         spec["optional"] = optional
+        # A published package that targets one platform and one ABI wants only the platform
+        # packages this recipe publishes: upstream's foreign ones cannot install here, and
+        # npm 9 counts each of those as a failed optional dependency - which loses every
+        # node_modules/.bin link in the consumer (npm 10 fixed that; the hardware runner
+        # still carries 9.2.0). See _validate_publish_entries for the recipe side.
+        if entry.get("optional_dependencies_replace"):
+            spec["optional_replace"] = True
     # Which dist-tag this publish takes. A suffixed platform version must never land on
     # `latest` (CX4), so the tag travels in the spec and reaches npm publish as --tag.
     spec["tag"] = str(entry.get("tag") or "latest")

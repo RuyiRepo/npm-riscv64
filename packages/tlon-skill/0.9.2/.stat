@@ -48,6 +48,14 @@ npm_publish:
       - scripts/postinstall.js
     allow_overwrite: true
     manifest_shape: upstream
+    # Upstream's wrapper lists one platform package per target (x64, arm64, darwin).
+    # Those are dead weight in a riscv64 registry and they actively break the install:
+    # npm records every optional dependency it cannot install as a "failed optional
+    # dependency", and npm 9 (the hardware runner runs 9.2.0) then creates no
+    # node_modules/.bin links at all - the consumer ends up without `.bin/tlon`.
+    # Publishing only what this recipe builds keeps that clean on every npm (npm 10
+    # fixed the link loss, but the install still fetches five manifests for nothing).
+    optional_dependencies_replace: true
     optional_dependencies:
       - "@tloncorp/tlon-skill-linux-riscv64"
     registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/

@@ -199,6 +199,7 @@ Validation (the renderer refuses to build otherwise):
 | `npm_publish[].libc` is one ABI and must be declared in `variants` | a platform package is one ABI; two ABIs are two packages |
 | `overlay` paths must not carry an ABI tag | overlays are directories, and node-gyp-build tells ABIs apart by file name inside one directory |
 | `optional_dependencies` must name a platform package this recipe publishes | a wrapper pointing at a package that does not exist looks broken to a consumer |
+| `optional_dependencies_replace` must be `true`/`false` | it decides whether upstream's other platform packages survive in the published manifest (§6.6) |
 | `optional_dependency_specs` must be `npm:<name>@<version>` naming a platform entry this recipe publishes | an alias is resolved by the spec, not by the key: a spec pointing anywhere else installs a foreign or nonexistent package, and npm reports success |
 | `covers` must be a non-empty list of `glibc`/`musl`, in fixed order, containing every declared variant | it is what the homepage reports a consumer can install, so dropping a built ABI understates the package while inventing one overstates it |
 | `covers` beyond `variants` must be backed by a static artifact (`assert_coverage.py`) | a dynamically linked binary would need a loader a covered host does not have - the claim would fail exactly where it was advertised |
@@ -339,26 +340,6 @@ file found in neither place fails the step, which names both candidates.
 Downloading the base inside the publish step, rather than in `fetch`, is deliberate:
 the publish side never influences the build key (§9), so a recipe can switch its
 publish shape - or fix its integrity hash - without invalidating every cached build.
-
-### 6.5 The dry run: a pull request assembles, only a merge uploads
-
-The publish step has two halves - assembling the package (base tarball and its
-integrity, overlay sources, manifest, packed size) and handing it to a registry. The
-first half is what a recipe can get wrong, and it used to be exercised only by the one
-run that is allowed to publish: after the merge. Every other run now runs the step with
-`PUBLISH_DRY_RUN=1` (§8, the action's `publish (dry run)` step), which stops after the
-assembly and logs `dry run: <name>@<version> assembled (N bytes), nothing uploaded`. A
-missing overlay source, a stale `base.integrity` or a manifest the recipe cannot shape
-therefore fails in review. Nothing is uploaded and no publish report is written - the
-report states what a registry serves, and a dry run has asked none anything.
-
-A recipe that builds two ABIs publishes one package per ABI from that one step, while a
-build job holds only the artifacts of the ABI it built (the merged tree exists only in
-the publish job, §7). The rendered step therefore records which ABI it is running for,
-and a dry run skips the package that belongs to the *other* ABI, saying so
-(`skip: … is the musl package, this job built glibc`). Every ABI's package is still
-assembled - and checked - by the job that built it, and a real publish never skips:
-there the tree holds both halves, and a missing directory is a failure.
 
 ### 6.2 The manifest (`manifest_shape`)
 
@@ -509,6 +490,50 @@ update, and the original name's consumers get no riscv64 support.
 Large packages need a registry that accepts them: verdaccio's default
 `max_body_size` is 10 MB, so an L2 rehearsal of a package carrying a native binding
 needs `max_body_size: 100mb` in its config.
+
+### 6.5 The dry run: a pull request assembles, only a merge uploads
+
+The publish step has two halves - assembling the package (base tarball and its
+integrity, overlay sources, manifest, packed size) and handing it to a registry. The
+first half is what a recipe can get wrong, and it used to be exercised only by the one
+run that is allowed to publish: after the merge. Every other run now runs the step with
+`PUBLISH_DRY_RUN=1` (§8, the action's `publish (dry run)` step), which stops after the
+assembly and logs `dry run: <name>@<version> assembled (N bytes), nothing uploaded`. A
+missing overlay source, a stale `base.integrity` or a manifest the recipe cannot shape
+therefore fails in review. Nothing is uploaded and no publish report is written - the
+report states what a registry serves, and a dry run has asked none anything.
+
+A recipe that builds two ABIs publishes one package per ABI from that one step, while a
+build job holds only the artifacts of the ABI it built (the merged tree exists only in
+the publish job, §7). The rendered step therefore records which ABI it is running for,
+and a dry run skips the package that belongs to the *other* ABI, saying so
+(`skip: … is the musl package, this job built glibc`). Every ABI's package is still
+assembled - and checked - by the job that built it, and a real publish never skips:
+there the tree holds both halves, and a missing directory is a failure.
+
+### 6.6 One platform, one wrapper: `optional_dependencies_replace`
+
+A wrapper's `optionalDependencies` is how npm pulls the platform package for the host it
+is installing on. By default the publish step **merges**: the entry named in `.stat` is
+added to upstream's list, so a package that keeps servers for other platforms keeps
+working (rolldown's wrapper still lists every target upstream builds). With
+
+```yaml
+optional_dependencies_replace: true
+optional_dependencies:
+  - "@tloncorp/tlon-skill-linux-riscv64"
+```
+
+the published manifest lists **only** what this recipe publishes. Use it when the
+package's purpose here is exactly that one platform, which is the case for
+`@tloncorp/tlon-skill`: upstream lists five platform packages, four of which can never
+install on riscv64.
+
+The reason is not tidiness. npm records every optional dependency it cannot install as a
+*failed optional dependency*, and npm 9 then creates **no** `node_modules/.bin` links for
+the consumer at all - the installed `@tloncorp/tlon-skill` came up without `.bin/tlon`,
+which is the entry point the hardware check runs. npm 10 fixed the link loss; publishing
+only the package this registry serves avoids the failure on every npm.
 
 ## 7. What the renderer generates
 

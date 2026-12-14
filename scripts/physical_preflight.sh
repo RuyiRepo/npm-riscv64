@@ -164,6 +164,24 @@ if [ -n "$node_version" ]; then
   fi
 fi
 
+# npm 9 and older create no node_modules/.bin links when an optional dependency cannot
+# be installed, so a wrapper whose platform packages are optional dependencies reaches
+# the consumer without a .bin entry (tlon-skill's `npm install` on this machine did
+# exactly that). npm 10 fixed it. This is a fact about the machine, not about the
+# artifact - the recipe side avoids the failure by publishing only its own platform
+# package (optional_dependencies_replace) - so it is reported, never a gate.
+npm_version="$(npm -v 2>/dev/null || true)"
+if [ -n "$npm_version" ]; then
+  npm_major="${npm_version%%.*}"
+  case "$npm_major" in
+    [0-9]|[0-9][0-9]*) ;;
+    *) npm_major=0 ;;
+  esac
+  if [ "$npm_major" -lt 10 ] 2>/dev/null; then
+    echo "[preflight] npm $npm_version: .bin links are lost when an optional dependency fails (npm >= 10 links them)"
+  fi
+fi
+
 check_version file recommended --version || true
 check_version flock recommended --version || true
 check_version git recommended --version || true
