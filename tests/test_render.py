@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import unittest
@@ -1222,6 +1224,119 @@ class PublishDryRunVariantTests(unittest.TestCase):
         self.assertIn("missing package directory: src/out/binding-musl", result.stdout)
 
 
+class PublishFailureIsolationTests(unittest.TestCase):
+    """One rejected upload must not leave a recipe half-delivered.
+
+    The packages of a recipe are separate uploads, and the step used to abandon the
+    rest on the first failure - a registry PUT that failed on the platform package left
+    the wrapper undelivered and the job red, so nothing was released for that recipe.
+    Now every package gets its attempt, the step reports the count and still fails.
+    """
+
+    STUB_NPM = """#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  pack)
+    printf '%s' "${STUB_PACK_JSON:?}"
+    ;;
+  publish)
+    if [ -n "${STUB_FAIL_DIR:-}" ] && [ "$2" = "$STUB_FAIL_DIR" ]; then
+      echo "npm error code E500" >&2
+      exit 1
+    fi
+    printf '%s\n' "$2" >> "${STUB_PUBLISHED_LOG:?}"
+    ;;
+  view)
+    printf '%s' "${STUB_VIEW_JSON:?}"
+    ;;
+  *) echo "stub npm: unexpected command $1" >&2; exit 1 ;;
+esac
+"""
+
+    def _workspace(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        recipe_dir = root / "packages/demo/1.0.0"
+        recipe_dir.mkdir(parents=True)
+        entries = []
+        for name, directory in (("@demo/one", "out/one"), ("@demo/two", "out/two")):
+            entries.append({
+                "role": "binding", "name": name, "version": "1.0.0", "dir": directory,
+                "os": "linux", "cpu": "riscv64", "libc": "glibc", "main": "x.node",
+                "manifest_shape": "generated",
+                "registry": "https://registry.example.net/repository/npm-local",
+                "token_env": "NODE_AUTH_TOKEN",
+            })
+        recipe = {
+            "upstream": {"repo": "https://github.com/example/demo", "ref": "v1.0.0"},
+            "artifacts": {"path": "*.node"},
+            "npm_publish": entries,
+        }
+        target = rl.Target(pkg="demo", ver="1.0.0", path=recipe_dir)
+        script = render.generate_publish(recipe, target, "*.node", recipe_dir)
+        steps = root / "steps"
+        steps.mkdir()
+        (steps / "publish.sh").write_text(script, encoding="utf-8")
+        shutil.copy(REPO_ROOT / "scripts" / "publish_manifest.mjs", steps / "manifest.mjs")
+        for directory in ("one", "two"):
+            package = root / "src" / "out" / directory
+            package.mkdir(parents=True)
+            (package / "x.node").write_text("elf\n", encoding="utf-8")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "npm"
+        stub.write_text(self.STUB_NPM, encoding="utf-8")
+        stub.chmod(0o755)
+        return root, bin_dir
+
+    def _run(self, root, bin_dir, fail_dir=None):
+        env = {
+            "PATH": "%s:%s" % (bin_dir, os.environ.get("PATH", "")),
+            "HOME": str(root / "home"),
+            "SRC_DIR": "src",
+            "STUB_PACK_JSON": json.dumps({"demo": {
+                "name": "demo", "version": "1.0.0", "filename": "demo-1.0.0.tgz",
+                "integrity": "sha512-" + "A" * 64, "shasum": "a" * 40,
+                "size": 1234, "unpackedSize": 4096, "files": [{"path": "x.node"}],
+            }}),
+            "STUB_VIEW_JSON": json.dumps({
+                "name": "demo", "version": "1.0.0",
+                "dist": {"integrity": "sha512-" + "A" * 64,
+                         "tarball": "https://registry.example.net/demo-1.0.0.tgz"},
+            }),
+            "STUB_PUBLISHED_LOG": str(root / "published.txt"),
+        }
+        if fail_dir is not None:
+            env["STUB_FAIL_DIR"] = fail_dir
+        return subprocess.run(
+            ["bash", "steps/publish.sh"], cwd=root, env=env,
+            capture_output=True, text=True,
+        )
+
+    def test_a_rejected_package_does_not_block_the_next_one(self):
+        root, bin_dir = self._workspace()
+        # Resolved the way the step passes it: an absolute path.
+        one = str((root / "src" / "out" / "one").resolve())
+        result = self._run(root, bin_dir, fail_dir=one)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        published = (root / "published.txt").read_text(encoding="utf-8")
+        self.assertIn("out/two", published, "the second package was never attempted")
+        self.assertNotIn("out/one\n", published)
+        self.assertIn("publish failed: @demo/one@1.0.0", result.stdout)
+        # The step still ends red, and says what is missing.
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("1 package(s) of demo@1.0.0 did not publish", result.stdout)
+
+    def test_a_healthy_run_reports_no_failures(self):
+        root, bin_dir = self._workspace()
+        result = self._run(root, bin_dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        published = (root / "published.txt").read_text(encoding="utf-8")
+        self.assertIn("out/one", published)
+        self.assertIn("out/two", published)
+        self.assertIn("publish finished for demo@1.0.0", result.stdout)
+
+
 class PublishDryRunWiringTests(unittest.TestCase):
     """The rendered action has to carry the dry run, for every recipe.
 
@@ -1548,6 +1663,113 @@ class ManifestGenerationTests(unittest.TestCase):
                              "--verify-integrity", str(tarball))
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("integrity mismatch", bad.stderr)
+
+
+class OverlaySourceResolutionTests(unittest.TestCase):
+    """Where the build put an overlay source, and what the step does when it is not there.
+
+    A wrapper package is laid out as a package-shaped directory (`dir: out/wrapper`), so a
+    recipe naturally names its overlay files relative to that directory - while the step
+    used to resolve every entry against the tree root only, which made bun and
+    tlon-skill fail at publish time with `overlay source missing: src/<file>`. The entry's
+    own directory is now a second candidate; an explicit `staged:published` pair still
+    says exactly where to look.
+    """
+
+    STUB_NPM = PublishFailureIsolationTests.STUB_NPM
+
+    def _workspace(self, overlay, staged, dir_name="out/wrapper"):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        base = root / "base.tgz"
+        with tarfile.open(base, "w:gz") as tar:
+            payload = json.dumps({"name": "@demo/wrapper", "version": "1.0.0"}).encode()
+            info = tarfile.TarInfo("package/package.json")
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+        digest = "sha512-" + base64.b64encode(
+            hashlib.sha512(base.read_bytes()).digest()
+        ).decode()
+        entry = {
+            "role": "main", "name": "@demo/wrapper", "version": "1.0.0",
+            "dir": dir_name, "kind": "upstream-tarball",
+            "base": {"url": base.as_uri(), "integrity": digest},
+            "overlay": overlay, "allow_overwrite": True,
+            "manifest_shape": "upstream",
+            "registry": "https://registry.example.net/repository/npm-local",
+            "token_env": "NODE_AUTH_TOKEN",
+        }
+        recipe = {
+            "upstream": {"repo": "https://github.com/example/demo", "ref": "v1.0.0"},
+            "artifacts": {"path": "wrapper"},
+            "npm_publish": [entry],
+        }
+        recipe_dir = root / "packages/demo/1.0.0"
+        recipe_dir.mkdir(parents=True)
+        target = rl.Target(pkg="demo", ver="1.0.0", path=recipe_dir)
+        steps = root / "steps"
+        steps.mkdir()
+        (steps / "publish.sh").write_text(
+            render.generate_publish(recipe, target, "wrapper", recipe_dir), encoding="utf-8"
+        )
+        shutil.copy(REPO_ROOT / "scripts" / "publish_manifest.mjs", steps / "manifest.mjs")
+        if staged:
+            path = root / "src" / staged
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("// staged by the build\n", encoding="utf-8")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "npm"
+        stub.write_text(self.STUB_NPM, encoding="utf-8")
+        stub.chmod(0o755)
+        return root, bin_dir
+
+    def _run(self, root, bin_dir, extra_env=None):
+        env = {
+            "PATH": "%s:%s" % (bin_dir, os.environ.get("PATH", "")),
+            "HOME": str(root / "home"),
+            "SRC_DIR": "src",
+            "PUBLISH_DRY_RUN": "1",
+            "STUB_PACK_JSON": json.dumps({"demo": {
+                "name": "demo", "version": "1.0.0", "filename": "demo-1.0.0.tgz",
+                "integrity": "sha512-" + "A" * 64, "shasum": "a" * 40,
+                "size": 1234, "unpackedSize": 4096, "files": [{"path": "bin/x.js"}],
+            }}),
+            "STUB_VIEW_JSON": "{}",
+        }
+        env.update(extra_env or {})
+        return subprocess.run(
+            ["bash", "steps/publish.sh"], cwd=root, env=env,
+            capture_output=True, text=True,
+        )
+
+    def test_the_entrys_own_directory_is_a_candidate(self):
+        root, bin_dir = self._workspace(overlay=["bin/x.js"], staged="out/wrapper/bin/x.js")
+        result = self._run(root, bin_dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("overlay source: out/wrapper/bin/x.js (the entry's dir)", result.stdout)
+        self.assertIn("overlay bin/x.js -> bin/x.js", result.stdout)
+
+    def test_the_explicit_form_is_taken_literally(self):
+        # `staged:published` names the tree path, so the entry's dir is not consulted -
+        # even when a file of the same name sits there.
+        root, bin_dir = self._workspace(
+            overlay=["other/x.js:bin/x.js"], staged="other/x.js"
+        )
+        (root / "src" / "out" / "wrapper" / "bin").mkdir(parents=True, exist_ok=True)
+        (root / "src" / "out" / "wrapper" / "bin" / "x.js").write_text("decoy\n", encoding="utf-8")
+        result = self._run(root, bin_dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("overlay other/x.js -> bin/x.js", result.stdout)
+        self.assertNotIn("the entry's dir", result.stdout)
+
+    def test_a_missing_source_names_both_candidates(self):
+        root, bin_dir = self._workspace(overlay=["bin/x.js"], staged=None)
+        result = self._run(root, bin_dir)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("overlay source missing: src/bin/x.js", result.stdout)
+        self.assertIn("also tried: src/out/wrapper/bin/x.js", result.stdout)
+        self.assertIn("path/in/tree:path/in/package", result.stdout)
 
 
 class PublishValidationTests(unittest.TestCase):

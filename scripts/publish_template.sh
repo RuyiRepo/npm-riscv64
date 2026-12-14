@@ -65,13 +65,27 @@ publish_pkg() {
       log "cannot unpack $P_BASE_URL"
       return 1
     }
-    local rel src_rel dst_rel
+    local rel src_rel dst_rel src_path
     for rel in $P_OVERLAY; do
       src_rel="${rel%%:*}"
       dst_rel="${rel#*:}"
       [ "$dst_rel" = "$rel" ] && dst_rel="$src_rel"
-      [ -e "$SRC_DIR/$src_rel" ] || {
+      # Where the build actually put this file. The plain form is a path in the build
+      # tree, but a wrapper is usually laid out as a package-shaped directory and the
+      # recipe says so in `dir:` - so the entry's own directory is tried as well, and
+      # both candidates are named when neither exists. The `staged:published` form
+      # states the tree path explicitly, and is taken literally.
+      src_path="$SRC_DIR/$src_rel"
+      if [ ! -e "$src_path" ] && [ "$dst_rel" = "$src_rel" ] && [ -n "$P_DIR" ] \
+        && [ -e "$SRC_DIR/$P_DIR/$src_rel" ]; then
+        src_path="$SRC_DIR/$P_DIR/$src_rel"
+        log "overlay source: $P_DIR/$src_rel (the entry's dir)"
+      fi
+      [ -e "$src_path" ] || {
         log "overlay source missing: $SRC_DIR/$src_rel"
+        [ -z "$P_DIR" ] || log "  also tried: $SRC_DIR/$P_DIR/$src_rel"
+        log "  a build stages overlay sources into the tree; name the staged path explicitly"
+        log "  with 'path/in/tree:path/in/package' when it is not at the tree root"
         return 1
       }
       if [ -e "$work_dir/pkg/$dst_rel" ] && [ "$P_ALLOW_OVERWRITE" != "true" ]; then
@@ -80,7 +94,7 @@ publish_pkg() {
         return 1
       fi
       mkdir -p "$(dirname "$work_dir/pkg/$dst_rel")"
-      cp -a "$SRC_DIR/$src_rel" "$work_dir/pkg/$dst_rel"
+      cp -a "$src_path" "$work_dir/pkg/$dst_rel"
       log "overlay $src_rel -> $dst_rel"
     done
     publish_dir="$work_dir/pkg"
@@ -259,6 +273,10 @@ publish_pkg() {
   return 0
 }
 
+# One package may be rejected while the others are fine; the step keeps going and
+# reports the count. See generate_publish for why the attempts are independent.
+failed=0
+
 # Credentials first: publishing may need auth before it can answer.
 @@AUTH@@
 
@@ -266,4 +284,9 @@ publish_pkg() {
 # through optionalDependencies.
 @@SPECS@@
 
+if [ "$failed" -ne 0 ]; then
+  log "$failed package(s) of @@IDENT@@ did not publish; the rest were delivered"
+  log "publishing is idempotent: re-run this step to deliver what is missing"
+  exit 1
+fi
 log "publish finished for @@IDENT@@"

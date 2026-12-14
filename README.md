@@ -381,7 +381,9 @@ Things that surprise people the first time:
   runs reuse the cached tree, keyed by the recipe, the template, the renderer and the
   image id;
 * a red publish step does not mean the build is broken - the four build steps finished
-  before it, and their artifacts are uploaded regardless;
+  before it, and their artifacts are uploaded regardless; each package is its own upload,
+  so one registry rejection still delivers the others (the step reports the count and
+  fails), and re-running that recipe's publish job is what completes it;
 * the fork's `main` is what publishes. A run on a feature branch never publishes, so a
   branch has to be merged into the fork's `main` to see the delivery end to end;
 * the registry credential belongs to whoever administers the target registry. A fork

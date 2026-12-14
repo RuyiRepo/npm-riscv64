@@ -329,6 +329,13 @@ overlay:
                                      # at install.js, next to upstream's own one
 ```
 
+The publish step also looks for the plain form under the entry's own `dir`, because a
+wrapper is usually staged as a package-shaped directory and a recipe names its files that
+way (`dir: out/tlon-skill`, `overlay: [bin/tlon.js]` resolves to
+`src/out/tlon-skill/bin/tlon.js`). The order is: the tree root (`src/<entry>`), then
+`src/<dir>/<entry>`; the `staged:published` form skips both and is taken literally. A
+file found in neither place fails the step, which names both candidates.
+
 Downloading the base inside the publish step, rather than in `fetch`, is deliberate:
 the publish side never influences the build key (§9), so a recipe can switch its
 publish shape - or fix its integrity hash - without invalidating every cached build.
