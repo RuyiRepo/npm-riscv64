@@ -150,6 +150,16 @@ def publish_kind(entry: dict) -> str:
 #: Upstream increments (patches meant for an upstream PR) live here, never in patches/.
 UPSTREAM_INCREMENT_DIR = "upstream"
 
+#: How a published platform package is named, which is how `check_patches.py` holds the
+#: increment and the package to the same target. ``napi`` derives the name from the
+#: target triple (``binding-linux-riscv64-gnu``); ``upstream-tag`` uses a tagged version
+#: of the recipe's own name (``@openai/codex@0.174.0-linux-riscv64``), which is how a
+#: wrapper that resolves payloads by name finds them.
+PLATFORM_NAMING_NAPI = "napi"
+PLATFORM_NAMING_UPSTREAM_TAG = "upstream-tag"
+PLATFORM_NAMING_VALUES = (PLATFORM_NAMING_NAPI, PLATFORM_NAMING_UPSTREAM_TAG)
+DEFAULT_PLATFORM_NAMING = PLATFORM_NAMING_NAPI
+
 #: How the recipe is built. A native recipe compiles inside a riscv64
 #: container (qemu); a cross recipe compiles on the host architecture with a
 #: riscv64 cross toolchain and is then tested in the riscv64 container.
@@ -375,6 +385,12 @@ def toolchain_kind(stat: dict) -> str:
     return value if value in TOOLCHAIN_KINDS else DEFAULT_TOOLCHAIN
 
 
+def platform_naming_of(stat: dict) -> str:
+    """Return the naming convention a recipe declares for its platform packages."""
+    value = str(stat.get("platform_naming") or DEFAULT_PLATFORM_NAMING).strip()
+    return value if value in PLATFORM_NAMING_VALUES else DEFAULT_PLATFORM_NAMING
+
+
 def load_stat(target: Target) -> dict:
     """Load and minimally shape ``.stat``."""
     stat_path = target.path / STAT_FILE
@@ -473,6 +489,11 @@ def validate_stat(target: Target, stat: dict) -> list[str]:
         problems.extend(_validate_publish_entries(target, publish))
 
     problems.extend(_validate_upstream_increments(target, stat.get("upstream_increments")))
+    naming = stat.get("platform_naming")
+    if naming is not None and str(naming) not in PLATFORM_NAMING_VALUES:
+        problems.append(
+            f"platform_naming '{naming}' is not one of {', '.join(PLATFORM_NAMING_VALUES)}"
+        )
     # A hardware run verifies an ABI the artifact can run on, which is ``covers`` - not
     # necessarily an ABI this recipe builds (CX9: one static build, two userspaces).
     problems.extend(

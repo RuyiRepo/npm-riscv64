@@ -169,18 +169,35 @@ def check_applies(where: str, text: str, repo: str, ref: str) -> list[str]:
 
 
 def check_naming_equivalence(target: rl.Target, stat: dict, increments_text: str) -> list[str]:
-    """A riscv64 binding package must match the napi target the patch adds.
+    """The published platform package and the increment must name the same target.
 
-    napi-rs names a binding package after its target triple:
-    ``riscv64gc-unknown-linux-gnu`` -> ``@<scope>/binding-linux-riscv64-gnu``. If a
-    recipe publishes such a package and the increment adds this target, both sides
-    have to agree, otherwise the published dependency would never be found.
+    Two naming conventions exist, and the recipe says which one it follows
+    (``platform_naming``, §11):
+
+    * ``napi`` (default) - napi-rs names a binding after its target triple,
+      ``riscv64gc-unknown-linux-gnu`` -> ``@<scope>/binding-linux-riscv64-gnu``;
+    * ``upstream-tag`` - the platform package is a *tagged version* of the recipe's own
+      name (``@openai/codex@0.174.0-linux-riscv64``), which is how upstream publishes
+      per-platform payloads and how the wrapper resolves them. Such a payload is
+      often a static binary, so ``libc`` is legitimately absent.
+
+    Either way the increment has to add the target the recipe publishes, otherwise the
+    dependency it names would never exist.
     """
     problems: list[str] = []
     # napi names the package after the target triple (``...-linux-riscv64-gnu``),
     # while npm's libc field says "glibc": one is the toolchain ABI name, the other
     # the C library family, and they have to be mapped or this check lies.
     libc_suffix = {"glibc": "gnu", "musl": "musl"}
+    naming = rl.platform_naming_of(stat)
+    # What the increment *adds*, not what it says about itself: the header prose names
+    # the target too, and a patch that adds nothing while describing everything would
+    # otherwise pass this check.
+    added = "\n".join(
+        line
+        for line in increments_text.splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    )
     bindings = [
         entry
         for entry in stat.get("npm_publish") or []
@@ -192,6 +209,11 @@ def check_naming_equivalence(target: rl.Target, stat: dict, increments_text: str
         name = str(entry.get("name") or "")
         libc = str(entry.get("libc") or "")
         cpu = str(entry.get("cpu") or "")
+        if naming == rl.PLATFORM_NAMING_UPSTREAM_TAG:
+            problems.extend(
+                _check_upstream_tag_binding(target, entry, name, added)
+            )
+            continue
         if not cpu or not libc:
             problems.append(
                 f"{target.ident}: binding '{name}' needs cpu and libc so its name can be "
@@ -205,11 +227,42 @@ def check_naming_equivalence(target: rl.Target, stat: dict, increments_text: str
                 f"{target.ident}: binding '{name}' does not end with '{expected}'; napi "
                 "names platform packages after the target triple"
             )
-        if "riscv64gc-unknown-linux-" not in increments_text:
+        if "riscv64gc-unknown-linux-" not in added:
             problems.append(
                 f"{target.ident}: the increment does not add a riscv64gc-unknown-linux "
                 "target, so upstream would never build the package this recipe publishes"
             )
+    return problems
+
+
+def _check_upstream_tag_binding(
+    target: rl.Target, entry: dict, name: str, added: str
+) -> list[str]:
+    """A tag-named platform package must carry the tag the increment adds."""
+    problems: list[str] = []
+    tag = str(entry.get("tag") or "")
+    version = str(entry.get("version") or "")
+    if not tag:
+        problems.append(
+            f"{target.ident}: binding '{name}' needs a tag under platform_naming: "
+            "upstream-tag (it is the version suffix and what the increment must add)"
+        )
+        return problems
+    if not version.endswith(f"-{tag}"):
+        problems.append(
+            f"{target.ident}: binding '{name}' has version '{version}', which does not "
+            f"end with its tag '-{tag}' - the tagged version is what npm resolves"
+        )
+    if tag not in added:
+        problems.append(
+            f"{target.ident}: the increment does not mention the tag '{tag}', so "
+            "upstream would never publish the version this recipe republishes"
+        )
+    if "riscv64gc-unknown-linux-" not in added:
+        problems.append(
+            f"{target.ident}: the increment does not add a riscv64gc-unknown-linux "
+            "target, so upstream would never build the package this recipe publishes"
+        )
     return problems
 
 

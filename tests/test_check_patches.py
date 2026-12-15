@@ -165,6 +165,69 @@ class IncrementTests(unittest.TestCase):
         problems = cp.check_target(self.target(), stat)
         self.assertTrue(any("missing patch file" in problem for problem in problems))
 
+    # --- platform_naming: upstream-tag (§11) ---------------------------------
+
+    TAG_PATCH = """\
+Upstream-PR: build and publish a linux-riscv64 payload
+Upstream-Repo: https://github.com/example/demo
+Upstream-Base: v1.0.0 (deadbeef)
+Upstream-Files: cli/launcher.js
+
+diff --git a/cli/launcher.js b/cli/launcher.js
+--- a/cli/launcher.js
++++ b/cli/launcher.js
+@@ -1,2 +1,3 @@
+ const PLATFORMS = {
++  "riscv64gc-unknown-linux-musl": "linux-riscv64",
+ };
+"""
+
+    def tag_stat(self, *, tag: str = "linux-riscv64", suffix: str = "-linux-riscv64") -> dict:
+        stat = self.stat(self.TAG_PATCH, touches=["cli/launcher.js"])
+        stat["platform_naming"] = "upstream-tag"
+        stat["npm_publish"] = [
+            {
+                "role": "binding",
+                "name": "demo",
+                "version": f"1.0.0{suffix}",
+                "tag": tag,
+                "dir": "out/platform",
+                "os": "linux",
+                "cpu": "riscv64",
+            },
+            {"role": "main", "name": "demo", "version": "1.0.0", "dir": "out/wrapper"},
+        ]
+        return stat
+
+    def test_a_tag_named_payload_needs_no_libc(self):
+        # codex-style: the payload is a static binary, so npm must install it on every
+        # libc; demanding a libc field would force a false ABI on it.
+        stat = self.tag_stat()
+        self.assertEqual(cp.check_target(self.target(), stat), [])
+
+    def test_a_tag_named_payload_must_carry_its_tag_in_the_version(self):
+        stat = self.tag_stat(suffix="-linux-x64")
+        problems = cp.check_target(self.target(), stat)
+        self.assertTrue(any("does not end with its tag" in problem for problem in problems))
+
+    def test_the_increment_must_add_the_tagged_version(self):
+        stat = self.tag_stat()
+        self.patch.write_text(
+            self.TAG_PATCH.replace('+  "riscv64gc-unknown-linux-musl": "linux-riscv64",',
+                                   '+  "riscv64gc-unknown-linux-musl": "linux-arm64",'),
+            encoding="utf-8",
+        )
+        problems = cp.check_target(self.target(), stat)
+        self.assertTrue(
+            any("does not mention the tag 'linux-riscv64'" in problem for problem in problems)
+        )
+
+    def test_platform_naming_must_be_one_of_the_two_values(self):
+        stat = self.stat(GOOD_PATCH)
+        stat["platform_naming"] = "socket-naming"
+        problems = rl.validate_stat(self.target(), stat)
+        self.assertTrue(any("platform_naming" in problem for problem in problems))
+
 
 if __name__ == "__main__":
     unittest.main()
