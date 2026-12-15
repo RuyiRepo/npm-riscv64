@@ -794,10 +794,12 @@ class GoldenTests(unittest.TestCase):
         lookup = FixedLookup(
             {
                 # Same fixture as tests/regen_ruyirepo_golden.py: the snapshot covers the
-                # row codex will publish, so a change to the single-build/two-libc row
-                # shows up in review before it ships.
+                # rows codex and lightningcss will publish, so a change to the
+                # single-build/two-libc row - and to the two increments lightningcss
+                # records - shows up in review before it ships.
                 "@openai/codex": ["0.174.0"],
                 "bufferutil": ["4.2.0"],
+                "lightningcss": ["1.33.0"],
                 "rolldown": ["1.3.3"],
                 "utf-8-validate": ["6.0.6"],
             }
@@ -819,7 +821,9 @@ class GoldenTests(unittest.TestCase):
     def test_the_snapshot_lists_the_real_packages(self):
         doc = json.loads((GOLDEN / "npm.json").read_text(encoding="utf-8"))
         names = [row["name"] for row in doc["supportedSoftware"]["riscv64"]]
-        self.assertEqual(names, ["@openai/codex", "bufferutil", "rolldown", "utf-8-validate"])
+        self.assertEqual(
+            names, ["@openai/codex", "bufferutil", "lightningcss", "rolldown", "utf-8-validate"]
+        )
         for row in doc["supportedSoftware"]["riscv64"]:
             # An array even for one ABI: a row is "the ABIs this version covers", and a
             # consumer reading it must not have to branch on string vs list (A17).
