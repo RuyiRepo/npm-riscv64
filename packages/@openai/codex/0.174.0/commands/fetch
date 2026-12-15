@@ -4,8 +4,9 @@
 #   1. the Rust workspace at the release tag - this is what gets rebuilt;
 #   2. the published JS wrapper, which cannot be rebuilt on riscv64 (its bundle is
 #      produced by upstream's own toolchain for six platforms, none of them riscv64).
-#      It is pinned by digest and republished with a two-line launcher patch that
-#      teaches it what riscv64 is (patches/0001-launcher-riscv64.patch).
+#      It is pinned by digest and republished with the two-line launcher change
+#      derived from the increment, upstream/0001-riscv64-payload.patch, which teaches
+#      it what riscv64 is.
 #
 # The wrapper comes from the *baseline* registry (upstream's own release), never from
 # the group: in a group, name@version would resolve to this project's own tarball - a
