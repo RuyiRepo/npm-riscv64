@@ -977,10 +977,14 @@ per increment, in `npm.json` (`supportedSoftware.riscv64[]`) and as the same JSO
 `npm.md`'s `increments` column:
 
 ```json
-{"increment": "upstream-patch",
- "patch": "https://raw.githubusercontent.com/RuyiRepo/npm-riscv64/main/packages/@openai/codex/0.174.0/upstream/0001-riscv64-launcher.patch",
- "files": ["codex-cli/bin/codex.js", "codex-cli/scripts/build_npm_package.py"],
- "pr": "none"}
+"increments": [
+  {"increment": "upstream-patch",
+   "patch": "https://raw.githubusercontent.com/RuyiRepo/npm-riscv64/main/packages/@openai/codex/0.174.0/upstream/0001-riscv64-payload.patch",
+   "files": ["codex-cli/bin/codex.js", "codex-cli/scripts/build_npm_package.py"],
+   "pr": "none"},
+  {"increment": "fork-build", "patch": null, "files": [], "pr": "none",
+   "source": {"kind": "fork-release", "url": "https://github.com/fork/tool/releases/download/v1.0.0/tool.tar.gz", "sha256": "1b6c…"}}
+]
 ```
 
 * `patch` is always an **absolute** URL on the source repository's branch - never a
@@ -988,7 +992,12 @@ per increment, in `npm.json` (`supportedSoftware.riscv64[]`) and as the same JSO
 * an increment with no patch (`fork-build`) carries `source` (kind, url, sha256) and
   `"patch": null` with `"files": []`;
 * a recipe with no increment publishes `"increments": []`, and the `-` a markdown cell
-  may show is the renderer's, not a stored sentinel.
+  may show is the renderer's, not a stored sentinel;
+* the `npm.md` cell holds this same JSON as text (the array, not a hand-rendered list of
+  links), so a parser reads either file into the same shape;
+* `pr` is the state of the pull request that would carry the increment
+  (`none`/`filed`/`merged`/`declined`), not the description: the support list answers
+  "does upstream have it yet?", and the description lives in the patch header.
 
 ## 12. Hardware verification (`physical:`)
 

@@ -824,8 +824,10 @@ homepage reads `src/data/npm.json` (RuyiRepo.github.io) and the ruyirepo reposit
 reads `data/npm.md` - and both are generated from `packages/**` here. A scheduled
 workflow opens one pull request per target repository every day at 11:00 (UTC+8). The
 `increments` field of both files is exactly the increments described above, one entry
-per increment, with an absolute link to the patch; a recipe without one publishes
-`"increments": []`.
+per increment: its shape, an absolute link to the patch, the upstream files it changes
+and the state of the pull request that would carry it. A `fork-build` has no patch to
+link and carries the `source` its artifact was built from instead; a recipe without any
+increment publishes `"increments": []`.
 
 Three things about it are easy to misread. A day without package changes still
 produces a PR, because `updated_at` (and `npm.md`'s footer) carry the run's own time

@@ -294,7 +294,7 @@ class LinkTests(unittest.TestCase):
                 "packages/demo/1.0.0/upstream/riscv64-prebuild.patch",
             )
 
-    def test_several_increments_are_sorted_and_comma_joined(self):
+    def test_several_increments_are_separate_entries(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             recipe = clone_recipe(root, "demo", "1.0.0")
@@ -307,8 +307,17 @@ class LinkTests(unittest.TestCase):
 
             edit_stat(recipe, mutate)
             target = rl.Target(pkg="demo", ver="1.0.0", path=recipe)
-            urls = sync.patch_urls(target, rl.load_stat(target), "RuyiRepo/npm-riscv64", "main")
-            self.assertEqual([u.rsplit("/", 1)[-1] for u in urls], ["another.patch", "riscv64-prebuild.patch"])
+            stat = rl.load_stat(target)
+            entries = sync.increment_entries(target, stat, "RuyiRepo/npm-riscv64", "main")
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(
+                [e["patch"].rsplit("/", 1)[-1] for e in entries],
+                ["riscv64-prebuild.patch", "another.patch"],
+            )
+            self.assertEqual([e["files"] for e in entries], [[".github/workflows/ci.yml"], ["x"]])
+            self.assertEqual({e["increment"] for e in entries}, {"upstream-patch"})
+            self.assertEqual(sync.patch_urls(target, stat, "RuyiRepo/npm-riscv64", "main"),
+                             [e["patch"] for e in entries])
 
     def test_a_recipe_without_increments_gets_the_dash(self):
         with tempfile.TemporaryDirectory() as work:
@@ -316,7 +325,8 @@ class LinkTests(unittest.TestCase):
             recipe = clone_recipe(root, "demo", "1.0.0")
             edit_stat(recipe, lambda stat: stat.pop("upstream_increments"))
             result = sync.collect(root / "packages", "RuyiRepo/npm-riscv64", "main", FixedLookup({"demo": ["1.0.0"]}))
-            self.assertEqual([e["patch"] for e in result.riscv64], [sync.EMPTY_PATCH])
+            # Empty, not "-": the sentinel is the renderer's, the data says "none".
+            self.assertEqual([e["increments"] for e in result.riscv64], [[]])
 
 
 # --------------------------------------------------------------------------
@@ -343,7 +353,7 @@ class CollectTests(unittest.TestCase):
             entry = result.riscv64[0]
             self.assertEqual(entry["name"], "@scope/demo")
             self.assertEqual(entry["base"], "https://registry.npmjs.org/@scope/demo/-/demo-1.0.0.tgz")
-            self.assertIn("packages/@scope/demo/1.0.0/upstream/", entry["patch"])
+            self.assertIn("packages/@scope/demo/1.0.0/upstream/", entry["increments"][0]["patch"])
 
     def test_a_pure_javascript_recipe_lands_in_noarch(self):
         with tempfile.TemporaryDirectory() as work:
@@ -482,11 +492,20 @@ class RegistryLookupTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
+    PATCH = "https://raw.githubusercontent.com/o/r/main/packages/longer-name/2.0.0/upstream/x.patch"
+
     def sample(self) -> sync.Sync:
         return sync.Sync(
             riscv64=[
-                {"name": "a", "version": "1.0.0", "arch": ["riscv64_glibc"], "base": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "patch": "-"},
-                {"name": "longer-name", "version": "2.0.0", "arch": ["riscv64_musl"], "base": "https://registry.npmjs.org/longer-name/-/longer-name-2.0.0.tgz", "patch": "https://raw.githubusercontent.com/o/r/main/packages/longer-name/2.0.0/upstream/x.patch"},
+                {"name": "a", "version": "1.0.0", "arch": ["riscv64_glibc"], "base": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "increments": []},
+                {
+                    "name": "longer-name", "version": "2.0.0", "arch": ["riscv64_musl"],
+                    "base": "https://registry.npmjs.org/longer-name/-/longer-name-2.0.0.tgz",
+                    "increments": [
+                        {"increment": "upstream-patch", "patch": self.PATCH,
+                         "files": ["src/x.js"], "pr": "none"}
+                    ],
+                },
             ],
             noarch=[{"name": "js", "version": "3.0.0"}],
         )
@@ -525,18 +544,21 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(cell.count("-"), width - 1)
         self.assertEqual(len(lines), 2 + 2 + 2)  # header + separator + 2 rows + blank + footer
 
-    def test_base_and_patch_are_links(self):
+    def test_the_base_is_a_link(self):
         # A17: the reader wants something to click; a raw URL makes every row unscannable.
         text = sync.render_markdown(self.sample(), FIXED_STAMP, "RuyiRepo/npm-riscv64", "main", "abc123")
         lines = text.splitlines()
         base_row = [line for line in lines if line.startswith("| a ")][0]
-        patch_row = [line for line in lines if line.startswith("| longer-name ")][0]
         self.assertIn("[a-1.0.0.tgz](https://registry.npmjs.org/a/-/a-1.0.0.tgz)", base_row)
-        # The label is the file name, so the cell says which artifact it points at.
-        self.assertIn(
-            "[x.patch](https://raw.githubusercontent.com/o/r/main/packages/longer-name/2.0.0/upstream/x.patch)",
-            patch_row,
-        )
+
+    def test_the_increments_cell_is_the_json_the_file_carries(self):
+        # Q10/Q12: one JSON cell, the same shape as npm.json, so a parser reads either
+        # file the same way and the reader still sees the links.
+        text = sync.render_markdown(self.sample(), FIXED_STAMP, "RuyiRepo/npm-riscv64", "main", "abc123")
+        row = [line for line in text.splitlines() if line.startswith("| longer-name ")][0]
+        cell = row.split("|")[5].strip()
+        self.assertEqual(json.loads(cell), self.sample().riscv64[1]["increments"])
+        self.assertIn(self.PATCH, cell)
 
     def test_a_row_without_an_increment_keeps_the_dash(self):
         text = sync.render_markdown(self.sample(), FIXED_STAMP, "RuyiRepo/npm-riscv64", "main", "abc123")
@@ -545,16 +567,22 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("[](", row)
 
     def test_several_increments_share_one_cell(self):
-        # One row per version (A3), so a second patch joins the cell rather than adding
-        # a row (Q14).
+        # One row per version (A3): the two entries of a package are elements of one
+        # JSON cell, not two rows and not two comma-joined links.
         sample = self.sample()
-        sample.riscv64[0]["patch"] = (
-            "https://raw.githubusercontent.com/o/r/main/packages/a/1.0.0/upstream/x.patch, "
-            "https://raw.githubusercontent.com/o/r/main/packages/a/1.0.0/upstream/y.patch"
-        )
+        sample.riscv64[0]["increments"] = [
+            {"increment": "upstream-patch", "patch": self.PATCH, "files": ["src/x.js"], "pr": "none"},
+            {
+                "increment": "fork-build", "patch": None, "files": [], "pr": "none",
+                "source": {"kind": "fork-release", "url": self.PATCH, "sha256": "1" * 64},
+            },
+        ]
         text = sync.render_markdown(sample, FIXED_STAMP, "RuyiRepo/npm-riscv64", "main", "abc123")
         row = [line for line in text.splitlines() if line.startswith("| a ")][0]
-        self.assertIn("[x.patch](https://raw.githubusercontent.com/o/r/main/packages/a/1.0.0/upstream/x.patch), [y.patch]", row)
+        cell = row.split("|")[5].strip()
+        self.assertEqual(json.loads(cell), sample.riscv64[0]["increments"])
+        self.assertIn('"increment":"fork-build"', cell)
+        self.assertIn('"patch":null', cell)
 
     def test_a_url_with_parentheses_cannot_break_the_cell(self):
         # A ")" in a URL would end the link target early and turn the rest of the row into
@@ -632,7 +660,7 @@ class DocumentTests(unittest.TestCase):
             sync.Sync(
                 riscv64=[
                     {"name": "demo", "version": "1.0.0", "arch": ["riscv64_glibc"],
-                     "base": "https://registry.npmjs.org/demo/-/demo-1.0.0.tgz", "patch": "-"}
+                     "base": "https://registry.npmjs.org/demo/-/demo-1.0.0.tgz", "increments": []}
                 ],
                 noarch=[{"name": "js", "version": "1.0.0"}],
             ),
@@ -683,13 +711,78 @@ class DocumentTests(unittest.TestCase):
         doc["supportedSoftware"]["riscv64"][0]["base"] = "https://example.org/demo-1.0.0.tgz"
         self.assertTrue(any("allowed URL" in p for p in sync.problems_with_document(doc)))
 
-    def test_the_dash_patch_is_allowed(self):
+    def test_an_empty_increments_list_is_allowed(self):
         self.assertEqual(sync.problems_with_document(self.good()), [])
 
-    def test_a_patch_that_is_not_a_url_or_a_dash_is_rejected(self):
+    def test_a_patch_that_is_not_an_absolute_raw_link_is_rejected(self):
         doc = self.good()
-        doc["supportedSoftware"]["riscv64"][0]["patch"] = "see the repo"
-        self.assertTrue(any("patch is not an allowed URL" in p for p in sync.problems_with_document(doc)))
+        doc["supportedSoftware"]["riscv64"][0]["increments"] = [
+            {"increment": "upstream-patch", "patch": "see the repo", "files": ["x"], "pr": "none"}
+        ]
+        self.assertTrue(
+            any("patch is not an allowed URL" in p for p in sync.problems_with_document(doc))
+        )
+        doc["supportedSoftware"]["riscv64"][0]["increments"] = [
+            {
+                "increment": "upstream-patch",
+                "patch": "https://registry.npmjs.org/x/-/x-1.0.0.tgz",
+                "files": ["x"],
+                "pr": "none",
+            }
+        ]
+        self.assertTrue(
+            any("must be a raw link" in p for p in sync.problems_with_document(doc))
+        )
+
+    def test_a_fork_build_carries_its_source_and_no_patch(self):
+        doc = self.good()
+        doc["supportedSoftware"]["riscv64"][0]["increments"] = [
+            {
+                "increment": "fork-build",
+                "patch": None,
+                "files": [],
+                "pr": "none",
+                "source": {
+                    "kind": "fork-release",
+                    "url": "https://github.com/fork/tool/releases/download/v1.0.0/tool.tar.gz",
+                    "sha256": "1" * 64,
+                },
+            }
+        ]
+        self.assertEqual(sync.problems_with_document(doc), [])
+        doc["supportedSoftware"]["riscv64"][0]["increments"][0]["files"] = ["package/x.js"]
+        self.assertTrue(
+            any("files must be empty" in p for p in sync.problems_with_document(doc))
+        )
+        doc["supportedSoftware"]["riscv64"][0]["increments"][0]["patch"] = "https://example.invalid/x"
+        self.assertTrue(
+            any("patch must be null" in p for p in sync.problems_with_document(doc))
+        )
+        del doc["supportedSoftware"]["riscv64"][0]["increments"][0]["source"]
+        self.assertTrue(
+            any("source is required" in p for p in sync.problems_with_document(doc))
+        )
+
+    def test_an_unknown_shape_is_rejected(self):
+        doc = self.good()
+        doc["supportedSoftware"]["riscv64"][0]["increments"] = [
+            {"increment": "hand-wave", "patch": None, "files": [], "pr": "none"}
+        ]
+        self.assertTrue(
+            any("is not one of" in p for p in sync.problems_with_document(doc))
+        )
+
+    def test_the_pr_state_is_checked(self):
+        doc = self.good()
+        doc["supportedSoftware"]["riscv64"][0]["increments"] = [
+            {
+                "increment": "upstream-patch",
+                "patch": "https://raw.githubusercontent.com/o/r/main/packages/demo/1.0.0/upstream/x.patch",
+                "files": ["x"],
+                "pr": "opened",
+            }
+        ]
+        self.assertTrue(any(".pr 'opened' is not one of" in p for p in sync.problems_with_document(doc)))
 
     def test_duplicate_rows_are_rejected(self):
         doc = self.good()
@@ -718,7 +811,7 @@ class CompareTests(unittest.TestCase):
             sync.Sync(
                 riscv64=[
                     {"name": "demo", "version": "1.0.0", "arch": ["riscv64_glibc"],
-                     "base": "https://registry.npmjs.org/demo/-/demo-1.0.0.tgz", "patch": "-"}
+                     "base": "https://registry.npmjs.org/demo/-/demo-1.0.0.tgz", "increments": []}
                 ]
             ),
             FIXED_STAMP,
@@ -749,14 +842,17 @@ class CompareTests(unittest.TestCase):
         old = self.new_doc()
         old["supportedSoftware"]["riscv64"].append(
             {"name": "gone", "version": "2.0.0", "arch": ["riscv64_glibc"],
-             "base": "https://registry.npmjs.org/gone/-/gone-2.0.0.tgz", "patch": "-"}
+             "base": "https://registry.npmjs.org/gone/-/gone-2.0.0.tgz", "increments": []}
         )
         change = sync.compare_json(json.dumps(self.new_doc()), json.dumps(old))
         self.assertEqual(change.removed, ["gone@2.0.0"])
 
     def test_a_changed_link_is_an_update_not_an_add(self):
         old = self.new_doc()
-        old["supportedSoftware"]["riscv64"][0]["patch"] = "https://raw.githubusercontent.com/o/r/main/x.patch"
+        old["supportedSoftware"]["riscv64"][0]["increments"] = [
+            {"increment": "upstream-patch", "patch": "https://raw.githubusercontent.com/o/r/main/x.patch",
+             "files": ["x"], "pr": "none"}
+        ]
         change = sync.compare_json(json.dumps(self.new_doc()), json.dumps(old))
         self.assertEqual(change.updated, ["demo@1.0.0"])
 
@@ -764,7 +860,7 @@ class CompareTests(unittest.TestCase):
         sample = sync.Sync(
             riscv64=[
                 {"name": "demo", "version": "1.0.0", "arch": ["riscv64_glibc"],
-                 "base": "https://registry.npmjs.org/demo/-/demo-1.0.0.tgz", "patch": "-"}
+                 "base": "https://registry.npmjs.org/demo/-/demo-1.0.0.tgz", "increments": []}
             ]
         )
         new = sync.render_markdown(sample, FIXED_STAMP, "RuyiRepo/npm-riscv64", "main", "abc123")
@@ -800,6 +896,7 @@ class GoldenTests(unittest.TestCase):
                 "@openai/codex": ["0.174.0"],
                 "bufferutil": ["4.2.0"],
                 "lightningcss": ["1.33.0"],
+                "bun": ["1.4.5"],
                 "rolldown": ["1.3.3"],
                 "utf-8-validate": ["6.0.6"],
             }
@@ -822,7 +919,8 @@ class GoldenTests(unittest.TestCase):
         doc = json.loads((GOLDEN / "npm.json").read_text(encoding="utf-8"))
         names = [row["name"] for row in doc["supportedSoftware"]["riscv64"]]
         self.assertEqual(
-            names, ["@openai/codex", "bufferutil", "lightningcss", "rolldown", "utf-8-validate"]
+            names,
+            ["@openai/codex", "bufferutil", "bun", "lightningcss", "rolldown", "utf-8-validate"],
         )
         for row in doc["supportedSoftware"]["riscv64"]:
             # An array even for one ABI: a row is "the ABIs this version covers", and a
@@ -830,12 +928,20 @@ class GoldenTests(unittest.TestCase):
             self.assertIsInstance(row["arch"], list)
             self.assertEqual(row["arch"][0], "riscv64_glibc")
             self.assertTrue(row["base"].startswith("https://registry.npmjs.org/"))
-            # A recipe without an upstream increment has nothing to link, and says so with
-            # a dash rather than an empty cell a reader would mistake for a missing value.
-            self.assertTrue(
-                row["patch"] == "-" or row["patch"].startswith("https://raw.githubusercontent.com/"),
-                row["patch"],
-            )
+            # Every row lists its increments, in the rows where there are any: the file
+            # itself carries no "-" sentinel, and none of these packages has an empty list.
+            increments = row["increments"]
+            self.assertIsInstance(increments, list)
+            self.assertTrue(increments, row["name"])
+            for entry in increments:
+                self.assertIn(entry["increment"], rl.INCREMENT_SHAPES)
+                if entry["patch"] is not None:
+                    self.assertTrue(
+                        entry["patch"].startswith(
+                            "https://raw.githubusercontent.com/RuyiRepo/npm-riscv64/main/packages/"
+                        ),
+                        entry["patch"],
+                    )
 
 
 # --------------------------------------------------------------------------

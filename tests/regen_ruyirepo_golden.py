@@ -37,6 +37,7 @@ class FixedLookup:
         # records) out of the snapshot until after the fact.
         "@openai/codex": ["0.174.0"],
         "lightningcss": ["1.33.0"],
+        "bun": ["1.4.5"],
     }
 
     def versions(self, package: str) -> list[str] | None:
