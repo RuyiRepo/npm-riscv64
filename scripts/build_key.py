@@ -111,6 +111,11 @@ def build_inputs(
         for entry in sorted(patches.iterdir()):
             if entry.is_file():
                 parts.append(f"patches/{entry.name}\0{entry.read_text(encoding='utf-8')}")
+
+    # An increment the build applies is read from upstream/ and derived at render time
+    # (§11.1), so its text is an input even when the recipe supplies its own patch step.
+    for increment in rl.derived_increments(target, stat):
+        parts.append(f"{increment.patch}\0{increment.text}")
     return parts
 
 

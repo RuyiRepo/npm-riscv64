@@ -377,7 +377,25 @@ fi
 echo "[fetch] source tree ready at $SRC_DIR ($(ls -A "$SRC_DIR" | wc -l) entries)\""""
 
 
-def generate_patch(patches: list[Path], recipe_dir: str) -> str:
+#: Delimiter of the here-document that carries a derived increment's text.
+DERIVED_HEREDOC = "DSH_DERIVED_INCREMENT"
+
+
+def generate_patch(
+    patches: list[Path],
+    recipe_dir: str,
+    derived: list[rl.DerivedIncrement] | None = None,
+) -> str:
+    """The patch step: build fixes from ``patches/``, then increments the build needs.
+
+    A build fix is applied by path (it stays a file in the recipe). An increment is
+    carried inline, derived from ``upstream/`` through ``applies_as`` (D-new, §11.1):
+    one copy of the change, so what the support list publishes is exactly what the build
+    applies. Derived patches apply **without** ``--3way``: their context comes from a
+    pinned artifact, and a fuzzy application would hide drift that a hard failure
+    reports.
+    """
+    derived = list(derived or [])
     lines = [
         "set -euo pipefail",
         "",
@@ -398,8 +416,50 @@ def generate_patch(patches: list[Path], recipe_dir: str) -> str:
             '  git apply -p1 "$PATCH" || { echo "ERROR: patch failed: $PATCH" >&2; exit 1; }\n'
             "fi"
         )
+    for increment in derived:
+        if DERIVED_HEREDOC in increment.text:
+            raise RenderError(
+                f"{increment.patch}: the patch text contains the here-document marker "
+                f"'{DERIVED_HEREDOC}'"
+            )
+        targets = ", ".join(sorted(increment.mappings.values()))
+        lines.append("")
+        lines.append(f"# increment {increment.patch}, applied as {targets}")
+        lines.append('DERIVED="$(mktemp)"')
+        lines.append(f"cat > \"$DERIVED\" <<'{DERIVED_HEREDOC}'")
+        lines.append(increment.text.rstrip("\n"))
+        lines.append(DERIVED_HEREDOC)
+        lines.append(
+            'DERIVED_OUT="$(git apply -p1 --verbose "$DERIVED" 2>&1)" || {\n'
+            f'  echo "ERROR: derived increment failed: {increment.patch}" >&2\n'
+            '  printf \'%s\\n\' "$DERIVED_OUT" >&2\n'
+            '  rm -f "$DERIVED"\n'
+            "  exit 1\n"
+            "}"
+        )
+        # `git apply` exits 0 and says "Skipped patch" when it resolves the path
+        # against a work tree the file is not in - measured when the build tree has no
+        # `.git` of its own and sits inside the workspace checkout. A build step that
+        # quietly applied nothing must fail instead.
+        lines.append(
+            'case "$DERIVED_OUT" in\n'
+            '  *"Skipped patch"*)\n'
+            '    echo "ERROR: derived increment was skipped, not applied: '
+            f'{increment.patch} (the file is not at {targets}; '
+            "git resolved the path against another work tree - stage it, or give the build tree its own .git)\" >&2\n"
+            '    printf \'%s\\n\' "$DERIVED_OUT" >&2\n'
+            '    rm -f "$DERIVED"\n'
+            "    exit 1\n"
+            "    ;;\n"
+            "esac"
+        )
+        lines.append('rm -f "$DERIVED"')
     lines.append("")
-    lines.append(f'echo "[patch] applied {len(patches)} patch(es)"')
+    count = len(patches) + len(derived)
+    what = f"{len(patches)} patch(es)"
+    if derived:
+        what += f" and {len(derived)} increment(s) derived from upstream/"
+    lines.append(f'echo "[patch] applied {count} change(s): {what}"')
     return "\n".join(lines)
 
 
@@ -835,6 +895,10 @@ def build_variables(
     unverified_variants = [item for item in declared_variants if item not in physical_variants]
 
     main_name = rl.main_publish_name(stat, target.pkg)
+    # The increments this build applies (§11.1). Derived here rather than in the script
+    # builder because the template decides whether the patch step exists at all, and a
+    # recipe whose only build-time change is an increment still needs that step.
+    derived = rl.derived_increments(target, stat)
     variables.update(
         {
             "pkg.name": main_name,
@@ -848,7 +912,7 @@ def build_variables(
             "recipe.dir": recipe_dir,
             "src.dir": SRC_DIR,
             "steps.dir": steps_dir,
-            "has.patches": bool(layers.patches),
+            "has.patches": bool(layers.patches) or bool(derived),
             "job.cross": cross,
             "job.toolchain": rl.toolchain_kind(stat),
             "build.platform": build_platform,
@@ -949,8 +1013,8 @@ def build_variables(
 
     if "fetch" not in scripts:
         scripts["fetch"] = generate_fetch(stat)
-    if "patch" not in scripts and layers.patches:
-        scripts["patch"] = generate_patch(layers.patches, recipe_dir)
+    if "patch" not in scripts and (layers.patches or derived):
+        scripts["patch"] = generate_patch(layers.patches, recipe_dir, derived)
     if "publish" not in scripts:
         scripts["publish"] = generate_publish(
             stat, target, artifact_glob, recipe_dir, variant

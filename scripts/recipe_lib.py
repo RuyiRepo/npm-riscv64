@@ -861,7 +861,15 @@ def _validate_overlay(where: str, overlay: Iterable) -> list[str]:
 
 
 def _validate_upstream_increments(target: Target, increments) -> list[str]:
-    """Upstream increments are documentation-grade patches; they never build anything."""
+    """Rules for ``upstream_increments`` (§11).
+
+    An increment is what this recipe publishes *on top of upstream's release*. Two axes
+    are decided here and nowhere else: ``applies_as`` says whether the build needs the
+    change too, ``pr_state`` says where the pull request stands. An increment that is
+    neither is still an increment - the published support list is built from these
+    entries, so a recipe whose riscv64 support lives in the published package must
+    record it even when nobody offers it upstream.
+    """
     problems: list[str] = []
     if increments is None:
         return problems
@@ -878,15 +886,63 @@ def _validate_upstream_increments(target: Target, increments) -> list[str]:
         elif not patch.startswith(UPSTREAM_INCREMENT_DIR + "/"):
             problems.append(
                 f"{where}.patch '{patch}' must live under '{UPSTREAM_INCREMENT_DIR}/': "
-                "build-time patches belong in patches/ because they change the build, "
+                "a build fix a consumer never sees belongs in patches/, "
                 "upstream increments do not"
             )
         elif not (target.path / patch).is_file():
             problems.append(f"{where}.patch not found: {target.path / patch}")
-        if not isinstance(item.get("touches"), list) or not item.get("touches"):
+        touches = item.get("touches")
+        if not isinstance(touches, list) or not touches:
             problems.append(f"{where}.touches must list the upstream files the patch edits")
         if not item.get("pr"):
             problems.append(f"{where}.pr is required (the one line an upstream PR would say)")
+        state = item.get("pr_state", PR_STATE_NONE)
+        if state not in PR_STATES:
+            problems.append(
+                f"{where}.pr_state '{state}' is not one of {', '.join(PR_STATES)}"
+            )
+        problems.extend(_validate_applies_as(where, item.get("applies_as"), touches))
+    return problems
+
+
+#: What became of the pull request an increment would turn into (§11). Recording a
+#: change and offering it upstream are two decisions; an increment with no PR is still
+#: an increment, and the published list says so.
+PR_STATES = ("none", "filed", "merged", "declined")
+PR_STATE_NONE = "none"
+
+
+def _validate_applies_as(where: str, applies_as, touches) -> list[str]:
+    """``applies_as`` maps an increment's upstream paths to paths in this build's tree."""
+    if applies_as is None:
+        return []
+    if not isinstance(applies_as, dict) or not applies_as:
+        return [
+            f"{where}.applies_as must be a non-empty mapping: upstream path -> tree path"
+        ]
+    problems: list[str] = []
+    declared = [str(entry) for entry in touches] if isinstance(touches, list) else []
+    for source, destination in applies_as.items():
+        source, destination = str(source or ""), str(destination or "")
+        if not source or not destination:
+            problems.append(
+                f"{where}.applies_as needs both an upstream path and a tree path"
+            )
+            continue
+        if source not in declared:
+            problems.append(
+                f"{where}.applies_as maps '{source}', which touches does not list "
+                f"({', '.join(declared) or 'empty'})"
+            )
+        for value, side in ((source, "upstream"), (destination, "tree")):
+            if value.startswith("/") or ".." in Path(value).parts:
+                problems.append(
+                    f"{where}.applies_as {side} path '{value}' must be relative, without '..'"
+                )
+            if any(char.isspace() for char in value):
+                problems.append(
+                    f"{where}.applies_as {side} path '{value}' must not contain whitespace"
+                )
     return problems
 
 
@@ -1245,6 +1301,97 @@ def resolve_layers(root: Path, target: Target) -> Layers:
 
 def read_snippet(path: Path) -> str:
     return path.read_text(encoding="utf-8").rstrip("\n")
+
+
+# --------------------------------------------------------------------------
+# derived increments (§11.1)
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DerivedIncrement:
+    """An increment the build applies, derived from ``upstream/``.
+
+    ``text`` is written against the paths this build has, so it is applied where the
+    file actually is (``out/wrapper/bin/codex.js``) rather than where upstream keeps it
+    (``codex-cli/bin/codex.js``). Only the files ``applies_as`` maps survive: the rest of
+    the increment stays recorded, unapplied, because it describes a change this build
+    does not need.
+    """
+
+    patch: str
+    mappings: dict[str, str]
+    text: str
+
+
+def derived_increments(target: Target, stat: dict) -> list[DerivedIncrement]:
+    """Increments carrying ``applies_as``, rewritten onto this build's tree."""
+    derived: list[DerivedIncrement] = []
+    for increment in stat.get("upstream_increments") or []:
+        if not isinstance(increment, dict):
+            continue
+        mappings = increment.get("applies_as")
+        if not isinstance(mappings, dict) or not mappings:
+            continue
+        relative = str(increment.get("patch") or "")
+        path = target.path / relative
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise RecipeError(f"{target.ident}: cannot read {relative}: {exc}") from exc
+        mapped = {str(source): str(destination) for source, destination in mappings.items()}
+        derived.append(
+            DerivedIncrement(
+                patch=relative,
+                mappings=mapped,
+                text=derive_increment_patch(relative, text, mapped),
+            )
+        )
+    return derived
+
+
+def derive_increment_patch(
+    name: str, text: str, mappings: dict[str, str]
+) -> str:
+    """Rewrite an increment's diff onto this build's paths, dropping unmapped files."""
+    import re
+
+    header = re.compile(r"^diff --git a/(?P<left>[^\t]+) b/(?P<right>[^\t]+)$")
+    kept: list[str] = []
+    current = ""
+    keep = False
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            match = header.match(line)
+            if not match or match.group("left") != match.group("right"):
+                raise RecipeError(
+                    f"{name}: cannot derive '{line}'; a copied or renamed file has no "
+                    "single upstream path to map"
+                )
+            current = match.group("left")
+            keep = current in mappings
+            if keep:
+                destination = mappings[current]
+                kept.append(f"diff --git a/{destination} b/{destination}")
+            continue
+        if not keep:
+            continue
+        if line.startswith("--- ") or line.startswith("+++ "):
+            prefix, path = line[:4], line[4:]
+            if not path.startswith(("a/", "b/")):
+                raise RecipeError(
+                    f"{name}: '{line}' is not a two-sided path; an increment may not "
+                    "create or delete files"
+                )
+            kept.append(f"{prefix}{path[:2]}{mappings[current]}")
+            continue
+        kept.append(line)
+    if not kept:
+        raise RecipeError(
+            f"{name}: applies_as maps none of the files the patch edits "
+            f"(mapped: {', '.join(sorted(mappings))})"
+        )
+    return "\n".join(kept) + "\n"
 
 
 def relative_recipe_dir(root: Path, target: Target) -> str:
