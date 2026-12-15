@@ -9,8 +9,11 @@
 # this recipe runs the same `bun build scripts/main.ts --compile` natively instead of with `--target`,
 # because bun can only cross-compile to targets it can download a runtime for.
 #
-# Source changes: none. The wrapper's two JavaScript files each gain one line, a "linux-riscv64" entry in
+# One source change: the wrapper's two JavaScript files each gain one line, a "linux-riscv64" entry in
 # their PLATFORMS table; upstream's tables have no riscv64 key, so `tlon` stops with "Unsupported platform".
+# That change is upstream/0001-riscv64-platforms.patch, and the build applies it through `applies_as` rather
+# than repeating it with a sed: fetch stages the two files, the patch step derives them onto the staged copy,
+# the build only checks that exactly one row was added.
 upstream:
   repo: https://github.com/tloncorp/tlon-apps
   ref: tlon-skill-v0.9.2
@@ -69,3 +72,17 @@ physical:
   auth: none
   source: registry
   variants: [glibc]
+
+# What this repository publishes beyond upstream's 0.9.2 release (docs/recipe-spec.md §11).
+upstream_increments:
+  - patch: upstream/0001-riscv64-platforms.patch
+    touches:
+      - packages/tlon-skill/bin/tlon.js
+      - packages/tlon-skill/scripts/postinstall.js
+    # The staged wrapper is where the publish step reads these two files from, so the
+    # increment is applied there rather than in the checkout it was taken from.
+    applies_as:
+      packages/tlon-skill/bin/tlon.js: out/tlon-skill/bin/tlon.js
+      packages/tlon-skill/scripts/postinstall.js: out/tlon-skill/scripts/postinstall.js
+    pr: "add a linux-riscv64 platform package to the wrapper"
+    pr_state: none

@@ -4,7 +4,9 @@
 #
 #   out/tlon-skill-linux-riscv64/tlon     the compiled executable
 #   out/tlon-skill-linux-riscv64/lib/     the ICU 74 libraries the bun runtime inside it links
-#   out/tlon-skill/{bin/tlon.js,scripts/postinstall.js}   upstream's two files plus a riscv64 PLATFORMS entry
+#
+# The wrapper (out/tlon-skill/{bin,scripts}) is not produced here: fetch staged it and the
+# patch step applied the riscv64 platform rows from upstream/0001-riscv64-platforms.patch.
 set -euo pipefail
 
 # The compiler: our riscv64 bun (see .stat), pinned by sha256.
@@ -36,8 +38,14 @@ want="$(basename "${RECIPE_DIR:-/w/packages/tlon-skill/0.9.2}")"
 
 PLATFORM=out/tlon-skill-linux-riscv64
 WRAPPER=out/tlon-skill
-rm -rf out
-mkdir -p "$PLATFORM/lib" "$WRAPPER/bin" "$WRAPPER/scripts"
+# Only this build's own directory is cleared: the wrapper in out/tlon-skill came out of
+# fetch and the patch step, and clearing it would throw the applied increment away.
+rm -rf "$PLATFORM"
+mkdir -p "$PLATFORM/lib"
+[ -f "$WRAPPER/bin/tlon.js" ] && [ -f "$WRAPPER/scripts/postinstall.js" ] || {
+  echo "ERROR: fetch did not stage the wrapper at $WRAPPER" >&2
+  exit 1
+}
 install -m 0755 "$PKG/dist/tlon" "$PLATFORM/tlon"
 cp -a "$TC/lib/." "$PLATFORM/lib/"
 
@@ -47,12 +55,15 @@ file "$PLATFORM/tlon" | grep -q "UCB RISC-V" || { echo "ERROR: tlon is not a RIS
 LC_ALL=C readelf -d "$PLATFORM/tlon" | sed -n "s/.*Shared library: \[\(.*\)\]/\1/p" | grep -qx "libc.so.6" \
   || { echo "ERROR: not linked against glibc" >&2; exit 1; }
 
-# Upstream's wrapper files with one extra platform. Exactly one line may be added to each, or upstream changed
-# shape and the edit has to be looked at.
+# The staged wrapper must differ from the checkout by exactly the one platform row per file.
+# The patch step applied it; this is the alarm for upstream having changed the table's shape
+# under us, which would leave the increment plausible but wrong.
 for f in bin/tlon.js scripts/postinstall.js; do
-  sed "s#^\( *\)'linux-arm64': '@tloncorp/tlon-skill-linux-arm64',#&\n\1'linux-riscv64': '@tloncorp/tlon-skill-linux-riscv64',#" \
-    "$PKG/$f" > "$WRAPPER/$f"
-  [ "$(diff "$PKG/$f" "$WRAPPER/$f" | grep -c '^>')" = 1 ] || { echo "ERROR: $f did not gain exactly one line" >&2; exit 1; }
+  [ "$(diff "$PKG/$f" "$WRAPPER/$f" | grep -c '^>')" = 1 ] || {
+    echo "ERROR: $f does not carry exactly the one riscv64 row the increment adds" >&2
+    diff -u "$PKG/$f" "$WRAPPER/$f" >&2 || true
+    exit 1
+  }
 done
 rm -rf "$TC"
 echo "[build] tlon $VERSION: $(du -h "$PLATFORM/tlon" | cut -f1), $(ls "$PLATFORM/lib" | wc -l) libraries"
