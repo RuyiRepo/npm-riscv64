@@ -83,3 +83,24 @@ physical:
   auth: none
   source: registry
   variants: [glibc]
+
+# What this repository publishes beyond upstream's v1.33.0 release (docs/recipe-spec.md
+# §11). Neither is applied here: this recipe builds with its own toolchain, and the wrapper
+# rows are written by the publish step from `optional_dependencies` above, so both entries
+# record the change rather than repeat it.
+upstream_increments:
+  # The build table, the release matrix and the linker config that make upstream publish
+  # lightningcss-linux-riscv64-gnu and -musl at all.
+  - patch: upstream/0001-riscv64-target.patch
+    touches:
+      - scripts/build-npm.js
+      - .github/workflows/release.yml
+      - .cargo/config.toml
+    pr: "npm: build and publish the linux-riscv64 bindings"
+    pr_state: none
+  # The already-published wrapper manifest, which is what a 1.33.0 consumer installs:
+  # without the two rows npm never installs the binding the loader asks for.
+  - patch: upstream/0002-wrapper-optional-dependency.patch
+    touches: [package/package.json]
+    pr: "npm: list the riscv64 binding in the published wrapper manifest"
+    pr_state: none

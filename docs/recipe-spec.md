@@ -197,7 +197,7 @@ Validation (the renderer refuses to build otherwise):
 | `upstream_increments[].patch` must live under `upstream/` and declare `touches` and `pr` | see §11 - those files are the increment this recipe publishes, not build inputs |
 | `applies_as` maps every `touches` file to a path, and only a mapped increment is applied | the build must apply exactly the mapped part of an increment, never half of it (§11.1) |
 | `patches/*.patch` must start with `Build-Patch: build-only` or `Build-Patch: increment upstream/<name>.patch` | the header is how build-only fixes stay out of the published increment list (§11.1) |
-| an increment that is neither applied (`applies_as`), tarball-based, nor `fork-build` is refused | an increment nobody can check is a claim, not a record (§11.1) |
+| an increment with no base to check it against is refused: a `upstream/` patch names a git ref (`Upstream-Base:`) or a release tarball (`Upstream-Base-Tarball:` + `Upstream-Base-Integrity:`), and an entry with no patch at all is a `fork-build` whose artifact the recipe pins in `source:` | a patch nobody can check is a claim, not a record (§11.1) |
 | `platform_naming` must be `napi` or `upstream-tag` | it decides how a published platform package's name is derived and checked (§11) |
 | a `requires` entry must name another `npm_publish` entry of the same recipe, at the same version | a renamed dependency must not be silently accepted |
 | `toolchain` must be `native` or `cross` | the action only knows how to run those two build models |
@@ -955,12 +955,20 @@ because the split is now stated in the files themselves:
 | `Build-Patch: build-only` | a build fix; it changes no behaviour a consumer sees |
 | `Build-Patch: increment upstream/<name>.patch` | the build applies this increment; the named `upstream/` patch must exist and `applies_as` must cover every file the build patch touches |
 
-`check_patches.py` refuses a `patches/` file without one, and refuses an increment that
-is neither applied (`applies_as`), nor tarball-based, nor declared `fork-build` - an
-increment nobody can check is a claim, not a record. What the rule cannot see is a
-build step that writes upstream files directly (`commands/build` appending to a
-`Cargo.toml`, a `sed` over a fetched loader); those belong in `patches/` or in
-`upstream/`, and the review checklist asks about them.
+`check_patches.py` refuses a `patches/` file without one, and refuses a build patch
+that applies an increment the increment does not map (`applies_as`), because that copy
+could drift from the one a reviewer reads.
+
+An increment is applied *or not*: `applies_as` is what ties the build to it, and an
+increment with no mapping is still an increment - the published support list is built
+from these entries, so a recipe whose riscv64 support lives entirely in the published
+package (`bufferutil`, `lightningcss`) records it without applying it. What is refused
+is an increment with nothing to check it against: no git base, no tarball base, and not
+a `fork-build` with a pinned `source:`.
+
+What the rule cannot see is a build step that writes upstream files directly
+(`commands/build` appending to a `Cargo.toml`, a `sed` over a fetched loader); those
+belong in `patches/` or in `upstream/`, and the review checklist asks about them.
 
 ### 11.2 What the published support list shows
 

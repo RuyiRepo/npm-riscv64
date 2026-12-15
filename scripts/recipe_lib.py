@@ -16,6 +16,7 @@ never carries a ``.stat``.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -149,6 +150,30 @@ def publish_kind(entry: dict) -> str:
 
 #: Upstream increments (patches meant for an upstream PR) live here, never in patches/.
 UPSTREAM_INCREMENT_DIR = "upstream"
+
+#: The three shapes an increment can take (§11). The shape follows from where the change
+#: lands, not from a field a recipe could get wrong: a patch with a git base is an
+#: ``upstream-patch``, a patch against a published tarball is a ``wrapper-shim``, and no
+#: patch at all means the artifact comes from a fork's release (``fork-build``).
+INCREMENT_UPSTREAM_PATCH = "upstream-patch"
+INCREMENT_WRAPPER_SHIM = "wrapper-shim"
+INCREMENT_FORK_BUILD = "fork-build"
+INCREMENT_SHAPES = (INCREMENT_UPSTREAM_PATCH, INCREMENT_WRAPPER_SHIM, INCREMENT_FORK_BUILD)
+
+#: Header fields that name the base an increment is checked against; a patch carries
+#: exactly one of them, and the tarball form also names the digest it is pinned by.
+BASE_FIELD_GIT = "Upstream-Base"
+BASE_FIELD_TARBALL = "Upstream-Base-Tarball"
+BASE_FIELD_INTEGRITY = "Upstream-Base-Integrity"
+
+#: ``patches/`` holds build fixes only, and says so in its own header (§11.1). A build
+#: patch that also changes what a consumer gets has to name the increment it applies.
+BUILD_PATCH_FIELD = "Build-Patch"
+BUILD_PATCH_ONLY = "build-only"
+BUILD_PATCH_FROM_INCREMENT = re.compile(r"^increment (?P<patch>upstream/[^\s]+)$")
+
+#: How the payload of a ``fork-build`` increment is described when published.
+FORK_SOURCE_KIND = "fork-release"
 
 #: How a published platform package is named, which is how `check_patches.py` holds the
 #: increment and the package to the same target. ``napi`` derives the name from the
@@ -488,7 +513,11 @@ def validate_stat(target: Target, stat: dict) -> list[str]:
     else:
         problems.extend(_validate_publish_entries(target, publish))
 
-    problems.extend(_validate_upstream_increments(target, stat.get("upstream_increments")))
+    problems.extend(
+        _validate_upstream_increments(
+            target, stat.get("upstream_increments"), recipe_stat=stat
+        )
+    )
     naming = stat.get("platform_naming")
     if naming is not None and str(naming) not in PLATFORM_NAMING_VALUES:
         problems.append(
@@ -881,7 +910,9 @@ def _validate_overlay(where: str, overlay: Iterable) -> list[str]:
     return problems
 
 
-def _validate_upstream_increments(target: Target, increments) -> list[str]:
+def _validate_upstream_increments(
+    target: Target, increments, recipe_stat: dict | None = None
+) -> list[str]:
     """Rules for ``upstream_increments`` (§11).
 
     An increment is what this recipe publishes *on top of upstream's release*. Two axes
@@ -903,8 +934,30 @@ def _validate_upstream_increments(target: Target, increments) -> list[str]:
             continue
         patch = str(item.get("patch") or "")
         if not patch:
-            problems.append(f"{where}.patch is required")
-        elif not patch.startswith(UPSTREAM_INCREMENT_DIR + "/"):
+            # No patch: the artifact comes from a fork's release. The recipe has to say
+            # where, or the entry records nothing a reader could look up.
+            if fork_build_source(recipe_stat) is None:
+                problems.append(
+                    f"{where} has no patch, so it records a fork build, but the recipe "
+                    "declares no source.url + source.sha256 for that artifact"
+                )
+            if item.get("touches"):
+                problems.append(
+                    f"{where}.touches must be empty without a patch: a fork build changes "
+                    "no upstream file"
+                )
+            if not item.get("pr"):
+                problems.append(
+                    f"{where}.pr is required (the one line an upstream PR would say, or "
+                    "the reason none is possible)"
+                )
+            state = item.get("pr_state", PR_STATE_NONE)
+            if state not in PR_STATES:
+                problems.append(
+                    f"{where}.pr_state '{state}' is not one of {', '.join(PR_STATES)}"
+                )
+            continue
+        if not patch.startswith(UPSTREAM_INCREMENT_DIR + "/"):
             problems.append(
                 f"{where}.patch '{patch}' must live under '{UPSTREAM_INCREMENT_DIR}/': "
                 "a build fix a consumer never sees belongs in patches/, "
@@ -1322,6 +1375,81 @@ def resolve_layers(root: Path, target: Target) -> Layers:
 
 def read_snippet(path: Path) -> str:
     return path.read_text(encoding="utf-8").rstrip("\n")
+
+
+# --------------------------------------------------------------------------
+# increment headers and shapes (§11)
+# --------------------------------------------------------------------------
+
+_HEADER_LINE = re.compile(r"^(?P<field>[A-Za-z][A-Za-z-]*):\s*(?P<value>.*)$")
+_DIFF_NEW_FILE = re.compile(r"^\+\+\+ b/(?P<path>[^\s]+)$")
+
+
+def parse_increment_patch(text: str) -> tuple[dict[str, str], list[str], list[str]]:
+    """Split a patch into its header fields, the diff body and the files it touches."""
+    header: dict[str, str] = {}
+    body: list[str] = []
+    started = False
+    for line in text.splitlines():
+        match = _HEADER_LINE.match(line)
+        if match and not started:
+            header[match.group("field")] = match.group("value")
+            continue
+        if line.startswith("diff --git"):
+            started = True
+        if started:
+            body.append(line)
+    files = [match.group("path") for line in body if (match := _DIFF_NEW_FILE.match(line))]
+    return header, body, files
+
+
+def increment_shape_of(stat: dict, item: dict, header: dict[str, str] | None) -> str:
+    """Which of the three shapes an increment is (§11).
+
+    Nothing is inferred from a field a recipe declares twice: a patch is checked against
+    the base its own header names, and an entry without a patch can only be a
+    ``fork-build`` - the artifact comes from a release this repository did not produce.
+    """
+    if not item.get("patch"):
+        return INCREMENT_FORK_BUILD
+    if header and header.get(BASE_FIELD_TARBALL):
+        return INCREMENT_WRAPPER_SHIM
+    return INCREMENT_UPSTREAM_PATCH
+
+
+def increment_header(target: Target, item: dict) -> dict[str, str]:
+    """Read the header of an increment's patch file (empty when it has none)."""
+    patch = str(item.get("patch") or "")
+    if not patch:
+        return {}
+    path = target.path / patch
+    if not path.is_file():
+        return {}
+    header, _, _ = parse_increment_patch(path.read_text(encoding="utf-8"))
+    return header
+
+
+def increment_files(item: dict, header: dict[str, str] | None) -> list[str]:
+    """The upstream files an increment changes, as the published list reports them."""
+    if increment_shape_of({}, item, header) == INCREMENT_FORK_BUILD:
+        return []
+    touches = item.get("touches")
+    return [str(entry) for entry in touches] if isinstance(touches, list) else []
+
+
+def fork_build_source(stat: dict) -> dict[str, str] | None:
+    """Describe where a ``fork-build`` increment's artifact comes from.
+
+    The recipe already pins the fork's release (``source.url`` and ``source.sha256``),
+    because the build downloads exactly that file; the increment records the same two
+    facts so a reader of the support list can see where the payload was built.
+    """
+    source = stat.get("source") or {}
+    url = str(source.get("url") or "")
+    sha = str(source.get("sha256") or "")
+    if not url or not sha:
+        return None
+    return {"kind": FORK_SOURCE_KIND, "url": url, "sha256": sha}
 
 
 # --------------------------------------------------------------------------

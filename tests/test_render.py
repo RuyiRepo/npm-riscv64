@@ -2226,6 +2226,52 @@ class DerivedIncrementTests(unittest.TestCase):
         self.assertIn("was skipped, not applied", result.stderr)
         self.assertIn("Skipped patch", result.stderr)
 
+    def test_a_fork_build_is_recorded_without_a_patch(self):
+        # bun's platform payload is built outside upstream, so there is nothing to submit
+        # and nothing to patch: the entry records where the artifact comes from instead.
+        recipe = {
+            "upstream": {"repo": "https://github.com/oven-sh/bun", "ref": "bun-v1.4.5"},
+            "source": {
+                "url": "https://github.com/fork/bun-riscv64/releases/download/v1.4.5/bun.tar.gz",
+                "sha256": "1" * 64,
+            },
+            "artifacts": {"path": "out/*.js"},
+            "npm_publish": [{"role": "main", "name": "bun", "version": "1.4.5", "dir": "."}],
+            "upstream_increments": [
+                {"pr": "no upstream path: the payload is built by a fork", "pr_state": "none"}
+            ],
+        }
+        target = rl.Target(pkg="bun", ver="1.4.5", path=Path(self.tmp.name))
+        self.assertEqual(rl.validate_stat(target, recipe), [])
+        self.assertEqual(
+            rl.fork_build_source(recipe),
+            {
+                "kind": rl.FORK_SOURCE_KIND,
+                "url": recipe["source"]["url"],
+                "sha256": recipe["source"]["sha256"],
+            },
+        )
+        del recipe["source"]
+        problems = rl.validate_stat(target, recipe)
+        self.assertTrue(any("declares no source.url" in problem for problem in problems))
+
+    def test_a_fork_build_that_lists_files_is_refused(self):
+        recipe = {
+            "source": {"url": "https://example.invalid/bun.tar.gz", "sha256": "1" * 64},
+            "artifacts": {"path": "out/*.js"},
+            "npm_publish": [{"role": "main", "name": "bun", "version": "1.4.5", "dir": "."}],
+            "upstream_increments": [
+                {
+                    "touches": ["package/install.js"],
+                    "pr": "no upstream path",
+                    "pr_state": "none",
+                }
+            ],
+        }
+        target = rl.Target(pkg="bun", ver="1.4.5", path=Path(self.tmp.name))
+        problems = rl.validate_stat(target, recipe)
+        self.assertTrue(any("must be empty without a patch" in problem for problem in problems))
+
     def test_a_valid_applies_as_is_accepted(self):
         self.assertEqual(
             self.problems(
