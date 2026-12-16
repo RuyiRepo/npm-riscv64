@@ -1243,6 +1243,9 @@ rolldown 只需要交叉 gcc 做链接，不涉及该限制。
   `libc.so.6`，后者在官方 node 24 与发行版 node 22 下都能加载）。**待办在用户侧**：
   registry 里仍是旧字节，两个包要重建重发后 `verify-physical` 才会转绿（`publish`
   用 `--force` 并以 `--assert-served` 核对字节，覆盖被拒则该步失败而不是静默）。细节见
-  `change-logs/addon链接与运行器回归-2026-12-16.md`。
+  同一轮里 `bun@1.4.5`、`@openai/codex@0.174.0` 是 npm **进程本身**被 SIGILL 杀死（这两个包的
+  wrapper 只有 2KB/5KB，装的时候要拉几十 MB 的 platform 包，其余小包同机同 node 均正常），
+  属运行器 node 的构建/CPU 特性问题；install 步已改为按 **environment**（10）报、并写明信号，
+  普通失败仍是 exit 13。`change-logs/addon链接与运行器回归-2026-12-16.md`。
 * **尚未落地 / 需用户处理**：推送与跑两段演练；musl 真机 runner（有了只需把
   `physical.variants` 改成 `[glibc, musl]`）；首次 musl 发布验收。
