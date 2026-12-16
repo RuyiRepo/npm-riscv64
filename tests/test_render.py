@@ -2365,6 +2365,43 @@ class GeneratedScriptSyntaxTests(unittest.TestCase):
             )
             self.assertTrue((out / "steps/manifest.mjs").is_file())
 
+class AddonLinkageTests(unittest.TestCase):
+    """The addons must not depend on the build machine's own node library.
+
+    Measured 2026-12-16 on x86 against a distribution node (the same shape as the glibc
+    toolchain image): Debian's ``/usr/bin/node-gyp`` patches ``addon.gypi`` to pass
+    ``-lnode`` for every Linux addon, so the produced ``.node`` carries
+    ``NEEDED libnode.so.<abi>`` and cannot load on a host whose node is the official,
+    monolithic build - or on the same host after its distro node is upgraded. The same
+    sources built with node-gyp from npm carry only ``NEEDED libc.so.6`` and load under
+    both. These two recipes are the ones node-gyp builds, so both properties are pinned
+    here: build with npm's node-gyp, and refuse an artifact that still names libnode.
+    """
+
+    RECIPES = [("bufferutil", "4.2.0"), ("utf-8-validate", "6.0.6")]
+
+    def build_script(self, pkg: str, ver: str) -> str:
+        return (REPO_ROOT / "packages" / pkg / ver / "commands/build").read_text(encoding="utf-8")
+
+    def test_each_gyp_build_installs_node_gyp_from_npm(self):
+        for pkg, ver in self.RECIPES:
+            body = self.build_script(pkg, ver)
+            with self.subTest(recipe=f"{pkg}@{ver}"):
+                self.assertIn("npm install -g --prefix \"$GYP_HOME\" node-gyp", body)
+                # ...and the build uses that copy, not the image's patched one.
+                self.assertIn('"$GYP" rebuild', body)
+                self.assertNotIn("\nnode-gyp rebuild", body)
+
+    def test_each_gyp_build_refuses_a_libnode_link(self):
+        for pkg, ver in self.RECIPES:
+            body = self.build_script(pkg, ver)
+            with self.subTest(recipe=f"{pkg}@{ver}"):
+                self.assertIn("NEEDED.*libnode", body)
+                # The assertion has to be an error, not a note in the log.
+                index = body.index("NEEDED.*libnode")
+                self.assertIn("exit 1", body[index:])
+
+
 class GoldenTests(unittest.TestCase):
     """Snapshot the rendered actions so rendering drift is visible in review.
 

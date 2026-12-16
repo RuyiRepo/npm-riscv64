@@ -438,7 +438,7 @@ class RealRepositoryKeyTests(unittest.TestCase):
         joined = "\n".join(
             build_key.build_inputs(REPO_ROOT, "bufferutil", "4.2.0")
         )
-        self.assertIn("node-gyp rebuild", joined)
+        self.assertIn('"$GYP" rebuild', joined)
 
 
 class PublishKeyTests(unittest.TestCase):

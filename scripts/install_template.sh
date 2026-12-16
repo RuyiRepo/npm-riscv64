@@ -85,6 +85,21 @@ if [ "$SOURCE" = "registry" ]; then
   else
     log "npm pack failed, stderr:"
     sed -e 's/^/  /' "$WORK/pack.err" >&2 || true
+    # npm >= 9 answers a failed pack as JSON on *stdout*, so the reason is not in the
+    # stderr above: without printing it, the step below reports "network or credential
+    # problem" for a registry answer that says exactly what went wrong (a measured
+    # run on a machine whose registry refused the request showed only a deprecation
+    # warning on stderr). Quoting the answer is cheaper than guessing at it.
+    node -e '
+      const fs = require("node:fs");
+      let doc;
+      try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(0); }
+      const err = doc && doc.error;
+      if (!err) process.exit(0);
+      const where = [err.code, err.statusCode].filter(Boolean).join(" ");
+      process.stdout.write("  registry answered" + (where ? " " + where : "") + ": " +
+        String(err.summary || err.detail || "").split("\n")[0] + "\n");
+    ' "$WORK/pack.json" >&2 || true
   fi
 fi
 
