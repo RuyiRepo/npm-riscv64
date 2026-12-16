@@ -60,7 +60,7 @@ repository under **Settings → Secrets and variables → Actions**:
 | `RUYI_SYNC_BOT_EMAIL` | variable | yes | the bot's noreply address, `<id>+<login>@users.noreply.github.com` |
 | `RUYI_SYNC_ASSIGNEE` | variable | yes | who the PR is assigned to (not the bot) |
 | `RUYI_SYNC_REVIEWERS` | variable | no | comma separated logins to request review from |
-| `RUYI_SYNC_SOURCE_REPO` | variable | no | default `RuyiRepo/npm-riscv64`; the repository the `patch` links point into |
+| `RUYI_SYNC_SOURCE_REPO` | variable | no | default `RuyiRepo/npm-riscv64`; the repository the `increments[].patch` links point into |
 | `RUYI_SYNC_TARGET_HOME` | variable | no | default `RuyiRepo/RuyiRepo.github.io` |
 | `RUYI_SYNC_TARGET_REPO` | variable | no | default `RuyiRepo/ruyirepo` |
 
@@ -133,10 +133,16 @@ Dispatch inputs:
   URL convention when the recipe does not declare one - rolldown's wrapper does not);
   for a package split into a wrapper plus per-platform bindings, the row is the
   wrapper's, because the bindings have no upstream tarball (theirs is 404 on npm);
-* `patch` links the recipe's `upstream/*.patch` files on the source repository's
-  `main`; several increments share one cell joined with `, `; a recipe with no upstream
-  increment writes `-` in both files;
-* one row per version, because `base` and `patch` belong to a version;
+* `increments` lists what the recipe publishes beyond upstream's release, one entry
+  per `upstream_increments[]` item: the shape (`upstream-patch` / `wrapper-shim` /
+  `fork-build`), an absolute raw link to the patch (never a repository-relative path,
+  which a page reader cannot resolve), the upstream `files` it changes, and the state
+  of the pull request that would carry it (`none` / `filed` / `merged` / `declined`).
+  A `fork-build` has no patch to link: it carries `"patch": null`, `"files": []` and
+  the `source` (kind, url, sha256) its artifact was built from. There is no `patch`
+  field standing beside the list - it was only ever a projection of these entries, and
+  it lost the one thing a reader needs: where a prebuilt payload came from;
+* one row per version, because `base` and `increments` belong to a version;
 * every version is checked against the read registry
   (`https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-group`): a version
   the registry does not serve is **dropped and named** in the PR body, while a lookup
@@ -194,16 +200,18 @@ workflow refuses to publish anything the check rejects.
 
 ### How the two files differ on purpose
 
-`npm.json` carries the raw URL; `npm.md` carries `[filename](url)`. The JSON is read by
-programs, so a link there would be noise they would have to parse; the markdown is read
-by people, and a raw URL in a table cell makes every row wide enough to scroll sideways
-and hides the one thing a reader wants to scan - the name and the version (A17, Q13).
+`npm.json` carries the raw URLs; `npm.md` carries the same `increments` value as JSON
+text in one cell. The JSON is read by programs and the markdown by people, but the
+information is one thing, and two renderings of it would drift: the cell holds exactly
+the entries the file holds, serialized as JSON, so a tool that splits a row and parses
+that cell gets the value `npm.json` carries for the same package (Q10, Q12).
 
-* the link label is the file name, so the cell still says which artifact it points at;
-* several patches in one cell are `[a](u1), [b](u2)` - a second row per patch would break
-  the one-row-per-version rule (Q14);
-* a `)` or a space inside a URL is percent-encoded before it goes into the link, because
-  a bare `)` ends the target and turns the rest of the row into extra columns (Q15);
+* an empty list is the renderer's `-`, not a stored sentinel: the data says "none" by
+  being empty, and a reader is told so rather than shown a blank that could mean
+  "not filled in yet";
+* a `|` inside the JSON is escaped, because a table cell cannot hold a bare one - the
+  JSON stays readable in place instead of the column becoming a link;
+* `base` is still a link: it is one artifact per row, and a reader wants to click it;
 * the table is padded to the *rendered* cell, so the separator row stays the same width
   as the rows it separates. Padding by the label alone looks narrower but leaves a
   ragged file, and the file is read in more diffs than browsers.

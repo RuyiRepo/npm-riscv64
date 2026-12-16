@@ -87,6 +87,11 @@ DEFAULT_REGISTRY = "https://forgestash.artifact.yuantu.ac.cn/repository/npm-risc
 #: Hosts the generated links may point at. A wider list is a mistake, not a feature.
 URL_HOSTS = ("registry.npmjs.org", "raw.githubusercontent.com")
 
+#: A fork build's artifact is attached to its fork's GitHub release, so the source link
+#: is a github.com release asset. That host is allowed only there: a ``base`` or a
+#: patch still has to come from the registry or the recipe repository.
+SOURCE_URL_HOSTS = URL_HOSTS + ("github.com",)
+
 #: The footer's timezone: the site says "last updated" in the readers' timezone.
 TZ_UTC8 = timezone(timedelta(hours=8))
 
@@ -250,17 +255,47 @@ def base_of(stat: dict, name: str, version: str) -> tuple[str, bool]:
 
 
 def patch_urls(target: rl.Target, stat: dict, source_repo: str, branch: str) -> list[str]:
-    """Raw links to the recipe's upstream increments, sorted, or ``[]`` when none."""
-    paths = [
-        str(item.get("patch"))
-        for item in (stat.get("upstream_increments") or [])
-        if isinstance(item, dict) and item.get("patch")
+    """Raw links to the recipe's upstream increments, sorted, or ``[]`` when none.
+
+    Kept as the one place that answers "where are this recipe's patches published":
+    the entries already carry absolute URLs, and a fork build carries none.
+    """
+    return [
+        entry["patch"]
+        for entry in increment_entries(target, stat, source_repo, branch)
+        if entry["patch"]
     ]
-    if not paths:
-        return []
+
+
+def increment_entries(target: rl.Target, stat: dict, source_repo: str, branch: str) -> list[dict]:
+    """What this recipe publishes beyond upstream, one entry per increment (§11.2).
+
+    The entry is a projection of ``upstream_increments[]``, never of the recipe's own
+    files: the shape comes from the change's base, the files from ``touches``, the state
+    from ``pr_state``, and a ``fork-build`` carries the source the recipe pins instead of
+    a patch. ``patch`` is always an absolute URL - a reader of the page cannot resolve a
+    repository-relative path - and is ``None`` only where there is no patch to link.
+    """
     root = f"https://raw.githubusercontent.com/{source_repo}/{branch}"
     recipe = f"packages/{target.pkg}/{target.ver}"
-    return [f"{root}/{recipe}/{path}" for path in sorted(paths)]
+    entries: list[dict] = []
+    for item in stat.get("upstream_increments") or []:
+        if not isinstance(item, dict):
+            continue
+        header = rl.increment_header(target, item)
+        shape = rl.increment_shape_of(stat, item, header)
+        entry: dict = {
+            "increment": shape,
+            "patch": f"{root}/{recipe}/{item['patch']}" if item.get("patch") else None,
+            "files": rl.increment_files(item, header),
+            "pr": str(item.get("pr_state") or rl.PR_STATE_NONE),
+        }
+        # A fork build has no patch to point at, so it names where its artifact was built.
+        source = rl.fork_build_source(stat) if shape == rl.INCREMENT_FORK_BUILD else None
+        if source is not None:
+            entry["source"] = source
+        entries.append(entry)
+    return entries
 
 
 # --------------------------------------------------------------------------
@@ -460,14 +495,13 @@ def collect(
         if derived:
             sync.derived_base.append(f"{name}@{version}")
 
-        patches = patch_urls(target, stat, source_repo, branch)
         sync.riscv64.append(
             {
                 "name": name,
                 "version": version,
                 "arch": arches,
                 "base": base,
-                "patch": ", ".join(patches) if patches else EMPTY_PATCH,
+                "increments": increment_entries(target, stat, source_repo, branch),
             }
         )
 
@@ -540,16 +574,19 @@ def arch_cell(arches: object) -> str:
     return str(values)
 
 
-def patch_cell(patch: str) -> str:
-    """The ``patch`` column: one link per increment, or the ``-`` sentinel.
+def increments_cell(entries: list) -> str:
+    """The ``increments`` column: the same JSON ``npm.json`` holds, on one line.
 
-    Several increments share a cell and are joined with ``, `` (Q14): a second row per
-    patch would break the one-row-per-version rule (A3).
+    A reader of the page gets what a consumer of the JSON gets, a parser reads the same
+    shape from either file, and a row with no increment still says so with the ``-``
+    sentinel rather than an empty cell that could mean "not filled in yet".
     """
-    parts = [part.strip() for part in str(patch).split(",") if part.strip()]
-    if not parts or parts == [EMPTY_PATCH]:
+    if not entries:
         return EMPTY_PATCH
-    return ", ".join(link_cell(part) for part in parts)
+    text = json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
+    # A table cell cannot hold an unescaped pipe; escaping it keeps the JSON readable
+    # in place instead of replacing the whole column with a link.
+    return text.replace("|", "\\|")
 
 
 def _markdown_table(rows: Sequence["Column"], headers: Sequence[str]) -> list[str]:
@@ -576,7 +613,7 @@ def _markdown_table(rows: Sequence["Column"], headers: Sequence[str]) -> list[st
 #: ``Column`` is just a row of strings; the alias keeps signatures readable.
 Column = Sequence[str]
 
-MARKDOWN_HEADERS = ("name", "version", "arch", "base", "patch")
+MARKDOWN_HEADERS = ("name", "version", "arch", "base", "increments")
 
 
 def render_markdown(sync: Sync, updated_at: int, source_repo: str, branch: str, commit: str) -> str:
@@ -593,7 +630,7 @@ def render_markdown(sync: Sync, updated_at: int, source_repo: str, branch: str, 
             entry["version"],
             arch_cell(entry["arch"]),
             url_cell(entry["base"]),
-            patch_cell(entry["patch"]),
+            increments_cell(entry["increments"]),
         ]
         for entry in sync.riscv64
     ]
@@ -634,11 +671,17 @@ def problems_with_document(doc: dict) -> list[str]:
             if not isinstance(entry, dict):
                 problems.append(f"{where} must be a mapping")
                 continue
-            fields = (["name", "version", "arch", "base", "patch"] if key == RISCV_KEY else ["name", "version"])
+            fields = (
+                ["name", "version", "arch", "base", "increments"] if key == RISCV_KEY
+                else ["name", "version"]
+            )
             extra = sorted(set(entry) - set(fields))
-            # ``patch`` is allowed to be the sentinel "-", so only its type is checked
-            # here; every other field must actually carry something.
-            missing = [f for f in fields if f != "patch" and not entry.get(f)]
+            # ``increments`` is allowed to be an empty list - a package with nothing to
+            # report says so by being empty, not by being absent - so only its presence
+            # and type are checked here; every other field must carry something.
+            missing = [
+                f for f in fields if f != "increments" and not entry.get(f)
+            ]
             if extra:
                 problems.append(f"{where} has unexpected keys: {extra}")
             if missing:
@@ -672,23 +715,78 @@ def problems_with_document(doc: dict) -> list[str]:
             base = str(entry.get("base") or "")
             if not _allowed_url(base):
                 problems.append(f"{where}.base is not an allowed URL: {base}")
-            patch = entry.get("patch")
-            if not isinstance(patch, str):
-                problems.append(f"{where}.patch must be a string")
-            elif patch != EMPTY_PATCH:
-                for part in [p.strip() for p in patch.split(",") if p.strip()]:
-                    if not _allowed_url(part):
-                        problems.append(f"{where}.patch is not an allowed URL: {part}")
+            problems.extend(_increment_problems(where, entry.get("increments")))
     return problems
 
 
-def _allowed_url(url: str) -> bool:
+#: Keys a published increment may carry (``source`` only on a fork build).
+INCREMENT_KEYS = ("increment", "patch", "files", "pr", "source")
+
+
+def _increment_problems(where: str, increments) -> list[str]:
+    """Hold the published entries to the shape §11.2 fixes."""
+    problems: list[str] = []
+    if not isinstance(increments, list):
+        problems.append(f"{where}.increments must be a list (empty when there is none)")
+        return problems
+    for index, entry in enumerate(increments):
+        at = f"{where}.increments[{index}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{at} must be a mapping")
+            continue
+        extra = sorted(set(entry) - set(INCREMENT_KEYS))
+        if extra:
+            problems.append(f"{at} has unexpected keys: {extra}")
+        shape = entry.get("increment")
+        if shape not in rl.INCREMENT_SHAPES:
+            problems.append(
+                f"{at}.increment '{shape}' is not one of {', '.join(rl.INCREMENT_SHAPES)}"
+            )
+        files = entry.get("files")
+        if not isinstance(files, list) or any(not isinstance(f, str) or not f for f in files):
+            problems.append(f"{at}.files must be a list of upstream paths")
+        if entry.get("pr") not in rl.PR_STATES:
+            problems.append(f"{at}.pr '{entry.get('pr')}' is not one of {rl.PR_STATES}")
+        patch = entry.get("patch")
+        if shape == rl.INCREMENT_FORK_BUILD:
+            # No patch to link: the source says where the artifact came from instead.
+            if patch is not None:
+                problems.append(f"{at}.patch must be null for a fork build")
+            if files:
+                problems.append(f"{at}.files must be empty for a fork build")
+            source = entry.get("source")
+            if not isinstance(source, dict):
+                problems.append(f"{at}.source is required for a fork build")
+                continue
+            if not source.get("kind") or not source.get("sha256"):
+                problems.append(f"{at}.source needs a kind and a sha256")
+            url = str(source.get("url") or "")
+            if not _allowed_url(url, SOURCE_URL_HOSTS):
+                problems.append(f"{at}.source.url is not an allowed URL: {url}")
+            extra = sorted(set(source) - {"kind", "url", "sha256"})
+            if extra:
+                problems.append(f"{at}.source has unexpected keys: {extra}")
+            continue
+        if "source" in entry:
+            problems.append(f"{at}.source belongs to a fork build only")
+        if not isinstance(patch, str) or not _allowed_url(patch):
+            problems.append(f"{at}.patch is not an allowed URL: {patch}")
+        elif not patch.startswith(("https://raw.githubusercontent.com/", "http://raw.githubusercontent.com/")):
+            problems.append(
+                f"{at}.patch must be a raw link on the source repository, not {patch}"
+            )
+        if not files:
+            problems.append(f"{at}.files must name the upstream files this changes")
+    return problems
+
+
+def _allowed_url(url: str, hosts: tuple[str, ...] = URL_HOSTS) -> bool:
     from urllib.parse import urlsplit
 
     parts = urlsplit(url)
     if parts.scheme not in ("https", "http") or not parts.netloc:
         return False
-    return parts.netloc in URL_HOSTS or parts.netloc.endswith(tuple(f".{h}" for h in URL_HOSTS))
+    return parts.netloc in hosts or parts.netloc.endswith(tuple(f".{h}" for h in hosts))
 
 
 # --------------------------------------------------------------------------

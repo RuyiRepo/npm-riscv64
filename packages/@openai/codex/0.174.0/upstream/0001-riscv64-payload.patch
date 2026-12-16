@@ -1,0 +1,74 @@
+Upstream-PR: npm: build and publish a linux-riscv64 payload
+Upstream-Repo: https://github.com/openai/codex
+Upstream-Base: rust-v0.174.0 (2d42293)
+Upstream-Files: codex-cli/bin/codex.js, codex-cli/scripts/build_npm_package.py
+
+Why: the npm wrapper resolves its payload by target triple, and the packaging script
+turns the platform table into the optionalDependencies that deliver it. Neither knows
+riscv64, so `npm install @openai/codex` on a riscv64 host prints "Unsupported platform:
+linux (riscv64)" and stops - the binary is not the missing piece, the two tables are.
+The payload is a statically linked musl binary, so one build serves both glibc and musl
+hosts and no libc axis has to be added.
+
+What changes: a "riscv64gc-unknown-linux-musl" row in PLATFORM_PACKAGE_BY_TARGET and a
+"riscv64" arm in the linux switch that selects it, plus the matching
+CODEX_PLATFORM_PACKAGES entry (npm name, tag, triple, os, cpu) and its
+PACKAGE_NATIVE_COMPONENTS row so the packaging script accepts the new --package value.
+The optionalDependencies of the published wrapper follow from that table, so the release
+then ships "@openai/codex@<version>-linux-riscv64" next to the six existing payloads.
+
+How: upstream builds these payloads in its release workflow on a rustup host target;
+riscv64gc-unknown-linux-musl is a tier-2 target with a prebuilt std, so the same job
+shape works - one more matrix row pointing at this triple, no source change.
+
+Note: published under the "linux-riscv64" tag, never "latest" - the same rule the other
+payloads follow, since a payload has no JS entry point to run.
+
+diff --git a/codex-cli/bin/codex.js b/codex-cli/bin/codex.js
+index 33eb651..2e7c8c3 100755
+--- a/codex-cli/bin/codex.js
++++ b/codex-cli/bin/codex.js
+@@ -17,6 +17,7 @@ const codexPackageRoot = realpathSync(path.join(__dirname, ".."));
+ const PLATFORM_PACKAGE_BY_TARGET = {
+   "x86_64-unknown-linux-musl": "@openai/codex-linux-x64",
+   "aarch64-unknown-linux-musl": "@openai/codex-linux-arm64",
++  "riscv64gc-unknown-linux-musl": "@openai/codex-linux-riscv64",
+   "x86_64-apple-darwin": "@openai/codex-darwin-x64",
+   "aarch64-apple-darwin": "@openai/codex-darwin-arm64",
+   "x86_64-pc-windows-msvc": "@openai/codex-win32-x64",
+@@ -36,6 +37,9 @@ switch (platform) {
+       case "arm64":
+         targetTriple = "aarch64-unknown-linux-musl";
+         break;
++      case "riscv64":
++        targetTriple = "riscv64gc-unknown-linux-musl";
++        break;
+       default:
+         break;
+     }
+diff --git a/codex-cli/scripts/build_npm_package.py b/codex-cli/scripts/build_npm_package.py
+index 7b7cd5d..a845f7a 100755
+--- a/codex-cli/scripts/build_npm_package.py
++++ b/codex-cli/scripts/build_npm_package.py
+@@ -35,6 +35,13 @@ CODEX_PLATFORM_PACKAGES: dict[str, dict[str, str]] = {
+         "os": "linux",
+         "cpu": "arm64",
+     },
++    "codex-linux-riscv64": {
++        "npm_name": "@openai/codex-linux-riscv64",
++        "npm_tag": "linux-riscv64",
++        "target_triple": "riscv64gc-unknown-linux-musl",
++        "os": "linux",
++        "cpu": "riscv64",
++    },
+     "codex-darwin-x64": {
+         "npm_name": "@openai/codex-darwin-x64",
+         "npm_tag": "darwin-x64",
+@@ -73,6 +80,7 @@ PACKAGE_NATIVE_COMPONENTS: dict[str, list[str]] = {
+     "codex": [],
+     "codex-linux-x64": [CODEX_PACKAGE_COMPONENT],
+     "codex-linux-arm64": [CODEX_PACKAGE_COMPONENT],
++    "codex-linux-riscv64": [CODEX_PACKAGE_COMPONENT],
+     "codex-darwin-x64": [CODEX_PACKAGE_COMPONENT],
+     "codex-darwin-arm64": [CODEX_PACKAGE_COMPONENT],
+     "codex-win32-x64": [CODEX_PACKAGE_COMPONENT],

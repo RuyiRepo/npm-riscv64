@@ -1,0 +1,94 @@
+Upstream-PR: npm: build and publish the linux-riscv64 bindings
+Upstream-Repo: https://github.com/parcel-bundler/lightningcss
+Upstream-Base: v1.33.0 (c6a0c3c)
+Upstream-Files: scripts/build-npm.js, .github/workflows/release.yml, .cargo/config.toml
+
+Why: the wrapper needs no change - node/index.js builds its package name from
+process.platform, process.arch and detect-libc, so on riscv64 it already asks for
+lightningcss-linux-riscv64-gnu or -musl. Nothing publishes those two names, and nothing
+builds for the triple, so every riscv64 consumer of vite (which depends on this package
+directly) falls back to the in-tree .node that does not exist and fails to load.
+
+What changes: the two triples that name the packages in scripts/build-npm.js, one
+cpuToNodeArch row so "riscv64gc" becomes Node's "riscv64" (without it the generated
+packages would be called lightningcss-linux-riscv64gc-gnu and declare an os/cpu npm does
+not know), the matching build-linux matrix rows, and the linker each triple needs in
+.cargo/config.toml next to the existing aarch64 and armv7 entries. The published wrapper's
+optionalDependencies are generated from the same table, so the release ships the pair next
+to the eleven packages it already lists.
+
+How: both targets are cross-built on the amd64 images the workflow already uses;
+riscv64gc-unknown-linux-gnu links with Debian's gcc-riscv64-linux-gnu, and for -musl the
+row fetches a prebuilt riscv64-linux-musl cross toolchain. crt-static is turned off for
+-musl to match the aarch64 -musl row: a .node is a shared object, so a static link against
+musl would duplicate the C library inside it.
+
+Note: published under the existing version, and installed only where os/cpu/libc match,
+so the 1.33.0 tarball stays the same file for everyone else.
+
+diff --git a/.cargo/config.toml b/.cargo/config.toml
+index 10746d7..0099dfc 100644
+--- a/.cargo/config.toml
++++ b/.cargo/config.toml
+@@ -11,6 +11,13 @@ linker = "arm-linux-gnueabihf-gcc"
+ linker = "aarch64-linux-musl-gcc"
+ rustflags = ["-C", "target-feature=-crt-static"]
+ 
++[target.riscv64gc-unknown-linux-gnu]
++linker = "riscv64-linux-gnu-gcc"
++
++[target.riscv64gc-unknown-linux-musl]
++linker = "riscv64-linux-musl-gcc"
++rustflags = ["-C", "target-feature=-crt-static"]
++
+ [target.wasm32-unknown-unknown]
+ rustflags = [
+     "-C",
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 95d3043..023c8bc 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -121,6 +121,16 @@ jobs:
+           - target: x86_64-unknown-linux-musl
+             image: ghcr.io/napi-rs/napi-rs/nodejs-rust@sha256:78c9ab1f117f8c535b93c4b91a2f19063dda6e4dba48a6187df49810625992c1
+             strip: strip
++          - target: riscv64gc-unknown-linux-gnu
++            image: ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-debian
++            strip: llvm-strip
++            setup: sudo apt-get update && sudo apt-get install -y gcc-riscv64-linux-gnu
++          - target: riscv64gc-unknown-linux-musl
++            image: ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-debian
++            strip: llvm-strip
++            setup: |
++              curl -fsSL https://musl.cc/riscv64-linux-musl-cross.tgz | tar xz -C /opt
++              echo "/opt/riscv64-linux-musl-cross/bin" >> "$GITHUB_PATH"
+ 
+     name: build-${{ matrix.target }}
+     runs-on: ubuntu-latest
+diff --git a/scripts/build-npm.js b/scripts/build-npm.js
+index ef447a7..d720a8a 100644
+--- a/scripts/build-npm.js
++++ b/scripts/build-npm.js
+@@ -36,6 +36,14 @@ const triples = [
+     name: 'x86_64-unknown-linux-musl',
+     libc: 'musl',
+   },
++  {
++    name: 'riscv64gc-unknown-linux-gnu',
++    libc: 'glibc',
++  },
++  {
++    name: 'riscv64gc-unknown-linux-musl',
++    libc: 'musl',
++  },
+   {
+     name: 'x86_64-unknown-freebsd'
+   },
+@@ -48,6 +56,7 @@ const cpuToNodeArch = {
+   aarch64: 'arm64',
+   i686: 'ia32',
+   armv7: 'arm',
++  riscv64gc: 'riscv64',
+ };
+ const sysToNodePlatform = {
+   linux: 'linux',

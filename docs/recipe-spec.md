@@ -167,11 +167,15 @@ physical:
   # registry (default) or tarball (install the build's fallback tarball instead)
   source: registry
 
-# The increment offered back to upstream. Recorded, checked, never applied.
+# What this recipe publishes on top of upstream's release (see §11). Recorded here, and
+# applied by the build only through `applies_as` (§11.1).
 upstream_increments:
   - patch: upstream/riscv64-prebuild.patch
     touches: [.github/workflows/ci.yml]       # must equal the files in the diff
     pr: build a linux-riscv64 prebuild and ship it in the release tarballs
+    # pr_state: none (default) | filed | merged | declined - what happened to that PR
+    # applies_as: {<upstream path>: <path in this build's tree>} - only when the build
+    #              needs the increment too; a touched file with no mapping is an error
 ```
 
 Validation (the renderer refuses to build otherwise):
@@ -190,7 +194,11 @@ Validation (the renderer refuses to build otherwise):
 | `manifest_shape: template` needs `manifest_template`, and it must name and version the package as the recipe does | a template that disagrees with `.stat` publishes something nobody declared |
 | `manifest_shape` and `generate_manifest` are exclusive | two spellings of one decision |
 | `optional_dependencies` belongs on `role: main` and must name platform packages of this recipe at this version | npm resolves those by name, so a typo downloads the wrong package or nothing |
-| `upstream_increments[].patch` must live under `upstream/` and declare `touches` and `pr` | see §11 - those files are pull requests, not build inputs |
+| `upstream_increments[].patch` must live under `upstream/` and declare `touches` and `pr` | see §11 - those files are the increment this recipe publishes, not build inputs |
+| `applies_as` maps every `touches` file to a path, and only a mapped increment is applied | the build must apply exactly the mapped part of an increment, never half of it (§11.1) |
+| `patches/*.patch` must start with `Build-Patch: build-only` or `Build-Patch: increment upstream/<name>.patch` | the header is how build-only fixes stay out of the published increment list (§11.1) |
+| an increment with no base to check it against is refused: a `upstream/` patch names a git ref (`Upstream-Base:`) or a release tarball (`Upstream-Base-Tarball:` + `Upstream-Base-Integrity:`), and an entry with no patch at all is a `fork-build` whose artifact the recipe pins in `source:` | a patch nobody can check is a claim, not a record (§11.1) |
+| `platform_naming` must be `napi` or `upstream-tag` | it decides how a published platform package's name is derived and checked (§11) |
 | a `requires` entry must name another `npm_publish` entry of the same recipe, at the same version | a renamed dependency must not be silently accepted |
 | `toolchain` must be `native` or `cross` | the action only knows how to run those two build models |
 | `variants` must be a non-empty list of `glibc`/`musl`, in that fixed order, without duplicates | the list drives the matrix, the artifact names and the test image; a flip in order would rewrite every downstream name |
@@ -199,6 +207,7 @@ Validation (the renderer refuses to build otherwise):
 | `npm_publish[].libc` is one ABI and must be declared in `variants` | a platform package is one ABI; two ABIs are two packages |
 | `overlay` paths must not carry an ABI tag | overlays are directories, and node-gyp-build tells ABIs apart by file name inside one directory |
 | `optional_dependencies` must name a platform package this recipe publishes | a wrapper pointing at a package that does not exist looks broken to a consumer |
+| `optional_dependencies_replace` must be `true`/`false` | it decides whether upstream's other platform packages survive in the published manifest (§6.6) |
 | `optional_dependency_specs` must be `npm:<name>@<version>` naming a platform entry this recipe publishes | an alias is resolved by the spec, not by the key: a spec pointing anywhere else installs a foreign or nonexistent package, and npm reports success |
 | `covers` must be a non-empty list of `glibc`/`musl`, in fixed order, containing every declared variant | it is what the homepage reports a consumer can install, so dropping a built ABI understates the package while inventing one overstates it |
 | `covers` beyond `variants` must be backed by a static artifact (`assert_coverage.py`) | a dynamically linked binary would need a loader a covered host does not have - the claim would fail exactly where it was advertised |
@@ -339,26 +348,6 @@ file found in neither place fails the step, which names both candidates.
 Downloading the base inside the publish step, rather than in `fetch`, is deliberate:
 the publish side never influences the build key (§9), so a recipe can switch its
 publish shape - or fix its integrity hash - without invalidating every cached build.
-
-### 6.5 The dry run: a pull request assembles, only a merge uploads
-
-The publish step has two halves - assembling the package (base tarball and its
-integrity, overlay sources, manifest, packed size) and handing it to a registry. The
-first half is what a recipe can get wrong, and it used to be exercised only by the one
-run that is allowed to publish: after the merge. Every other run now runs the step with
-`PUBLISH_DRY_RUN=1` (§8, the action's `publish (dry run)` step), which stops after the
-assembly and logs `dry run: <name>@<version> assembled (N bytes), nothing uploaded`. A
-missing overlay source, a stale `base.integrity` or a manifest the recipe cannot shape
-therefore fails in review. Nothing is uploaded and no publish report is written - the
-report states what a registry serves, and a dry run has asked none anything.
-
-A recipe that builds two ABIs publishes one package per ABI from that one step, while a
-build job holds only the artifacts of the ABI it built (the merged tree exists only in
-the publish job, §7). The rendered step therefore records which ABI it is running for,
-and a dry run skips the package that belongs to the *other* ABI, saying so
-(`skip: … is the musl package, this job built glibc`). Every ABI's package is still
-assembled - and checked - by the job that built it, and a real publish never skips:
-there the tree holds both halves, and a missing directory is a failure.
 
 ### 6.2 The manifest (`manifest_shape`)
 
@@ -509,6 +498,50 @@ update, and the original name's consumers get no riscv64 support.
 Large packages need a registry that accepts them: verdaccio's default
 `max_body_size` is 10 MB, so an L2 rehearsal of a package carrying a native binding
 needs `max_body_size: 100mb` in its config.
+
+### 6.5 The dry run: a pull request assembles, only a merge uploads
+
+The publish step has two halves - assembling the package (base tarball and its
+integrity, overlay sources, manifest, packed size) and handing it to a registry. The
+first half is what a recipe can get wrong, and it used to be exercised only by the one
+run that is allowed to publish: after the merge. Every other run now runs the step with
+`PUBLISH_DRY_RUN=1` (§8, the action's `publish (dry run)` step), which stops after the
+assembly and logs `dry run: <name>@<version> assembled (N bytes), nothing uploaded`. A
+missing overlay source, a stale `base.integrity` or a manifest the recipe cannot shape
+therefore fails in review. Nothing is uploaded and no publish report is written - the
+report states what a registry serves, and a dry run has asked none anything.
+
+A recipe that builds two ABIs publishes one package per ABI from that one step, while a
+build job holds only the artifacts of the ABI it built (the merged tree exists only in
+the publish job, §7). The rendered step therefore records which ABI it is running for,
+and a dry run skips the package that belongs to the *other* ABI, saying so
+(`skip: … is the musl package, this job built glibc`). Every ABI's package is still
+assembled - and checked - by the job that built it, and a real publish never skips:
+there the tree holds both halves, and a missing directory is a failure.
+
+### 6.6 One platform, one wrapper: `optional_dependencies_replace`
+
+A wrapper's `optionalDependencies` is how npm pulls the platform package for the host it
+is installing on. By default the publish step **merges**: the entry named in `.stat` is
+added to upstream's list, so a package that keeps servers for other platforms keeps
+working (rolldown's wrapper still lists every target upstream builds). With
+
+```yaml
+optional_dependencies_replace: true
+optional_dependencies:
+  - "@tloncorp/tlon-skill-linux-riscv64"
+```
+
+the published manifest lists **only** what this recipe publishes. Use it when the
+package's purpose here is exactly that one platform, which is the case for
+`@tloncorp/tlon-skill`: upstream lists five platform packages, four of which can never
+install on riscv64.
+
+The reason is not tidiness. npm records every optional dependency it cannot install as a
+*failed optional dependency*, and npm 9 then creates **no** `node_modules/.bin` links for
+the consumer at all - the installed `@tloncorp/tlon-skill` came up without `.bin/tlon`,
+which is the entry point the hardware check runs. npm 10 fixed the link loss; publishing
+only the package this registry serves avoids the failure on every npm.
 
 ## 7. What the renderer generates
 
@@ -824,13 +857,26 @@ touching the recipes.
 
 ## 11. Upstream increments
 
-A recipe that adds riscv64 support usually has two kinds of patch, and mixing them is
-how a "submit it upstream" promise quietly stops being true:
+An **increment** is what publishing this recipe changes for a consumer, compared with
+the release upstream published at the same version. Two questions that are often
+mistaken for one are kept apart:
 
-| directory | what it is | applied by |
-| --- | --- | --- |
-| `patches/` | build-time patches: fixes this repository needs to make a build work | the generated `patch` step |
-| `upstream/` | the same increment written as a pull request for upstream | nobody here - it is offered as a PR |
+| question | answered by |
+| --- | --- |
+| what did we change? | `upstream/` patches (and, for artifacts that are not diffs, their provenance) |
+| have we offered it upstream? | `pr_state` on each increment: `none`, `filed`, `merged`, `declined` |
+
+Whether upstream would accept the change is not part of the definition. A recipe
+records the change, and filing the PR is a separate, later decision - a change that is
+never submitted upstream is still an increment, and the published support list says so.
+
+There are three shapes, and only the first two are patches:
+
+| shape | what changed | example | how it is recorded |
+| --- | --- | --- | --- |
+| `upstream-patch` | a file in upstream's **git repository** | bufferutil / utf-8-validate add a prebuild row to CI, rolldown adds a `napi.targets` entry and a release row, codex teaches its npm launcher and release script about riscv64, tlon-skill adds a platform entry to its loader and postinstall | `upstream/*.patch` against upstream paths |
+| `wrapper-shim` | a file in upstream's **published tarball** that need not exist in the repository | bun's `install.js` would stop with "Unsupported platform"; the wrapper manifests gain the riscv64 platform package | `upstream/*.patch` against the tarball, based on `Upstream-Base-Tarball` |
+| `fork-build` | nothing - the artifact comes from outside upstream | bun's binary is built by a fork's release (pinned by `sha256` in `source:`) | no patch; the provenance goes in the published `increments[].source` |
 
 `upstream/<name>.patch` carries a short header, then a real unified diff generated
 against a checkout of the pinned ref:
@@ -858,19 +904,100 @@ the PR description, and `scripts/check_patches.py` (run by `--check-all`, and
 * `touches` and the diff's file list are equal in both directions;
 * nothing about this repository: no registry host, mirror, container file, `dsh`
   path or `render.py` mention - a patch that mentions those cannot be submitted;
-* platform package names match the triple napi-rs derives (`riscv64gc-unknown-linux-gnu`
-  → `-riscv64-gnu`), and the increment actually adds that target;
+* platform package names match the triple the recipe's naming convention derives
+  (`riscv64gc-unknown-linux-gnu` → `-riscv64-gnu` for `platform_naming: napi`, the
+  `-<tag>` version suffix for `upstream-tag`), and the increment actually adds that
+  target;
 * `--check-patches-network` runs `git apply --check` against the pinned ref, so a
-  patch that no longer applies is caught before a pull request is opened.
+  patch that no longer applies is caught before a pull request is opened. An increment
+  based on `Upstream-Base-Tarball` is checked against the unpacked tarball instead
+  (`-p2`, the archive's `package/` prefix); an increment with neither base is an error,
+  never a silent skip.
 
-The generated `patch` step never mentions `upstream/`, and a test asserts that:
-build-time and upstream-facing patches cannot drift into each other.
+`wrapper-shim` increments take a tarball base, because the file they change is produced
+at upstream's release time:
 
-These files are also what the published npm support list links to: `npm.json`'s
-`patch` column and `npm.md`'s are raw links to `packages/<pkg>/<ver>/upstream/*.patch`
-on the source repository's `main`, so a recipe with no upstream increment publishes
-`-` there instead (see docs/ruyirepo-sync.md). Writing a build-time fix into
-`patches/` therefore keeps it out of the published list, which is the intended split.
+```
+Upstream-PR: install the riscv64 platform package instead of failing on it
+Upstream-Repo: https://github.com/oven-sh/bun
+Upstream-Base-Tarball: https://registry.npmjs.org/bun/-/bun-1.4.5.tgz
+Upstream-Base-Integrity: sha512-SWOAncfh…
+Upstream-Files: package/install.js, package/package.json
+```
+
+### 11.1 Build-time patches are derived, not duplicated
+
+A change that alters what a consumer can do must be recorded as an increment, and if
+the build also needs it, the `patch` step derives it from `upstream/` through
+`.stat: applies_as` instead of keeping a second copy of the same change in `patches/`:
+
+```yaml
+upstream_increments:
+  - patch: upstream/0001-riscv64-launcher.patch
+    touches: [codex-cli/bin/codex.js, codex-cli/scripts/build_npm_package.py]
+    applies_as:                       # upstream path -> where the build finds it
+      codex-cli/bin/codex.js: out/wrapper/bin/codex.js
+    pr: add a riscv64gc-unknown-linux-musl target to the npm platform table
+    pr_state: none
+```
+
+The rendered `patch` step rewrites the `a/`/`b/` prefixes of a mapped increment and
+applies it; a touched file with no mapping is a recipe error (the increment would
+otherwise be half applied). `scripts/build_key.py` hashes the derived text, so editing
+an increment still changes the build key.
+
+`patches/` keeps one job: fixes this repository needs to build, which a consumer never
+observes (`Build-Patch: build-only`). The two directories cannot drift into each other
+because the split is now stated in the files themselves:
+
+| header | meaning |
+| --- | --- |
+| `Build-Patch: build-only` | a build fix; it changes no behaviour a consumer sees |
+| `Build-Patch: increment upstream/<name>.patch` | the build applies this increment; the named `upstream/` patch must exist and `applies_as` must cover every file the build patch touches |
+
+`check_patches.py` refuses a `patches/` file without one, and refuses a build patch
+that applies an increment the increment does not map (`applies_as`), because that copy
+could drift from the one a reviewer reads.
+
+An increment is applied *or not*: `applies_as` is what ties the build to it, and an
+increment with no mapping is still an increment - the published support list is built
+from these entries, so a recipe whose riscv64 support lives entirely in the published
+package (`bufferutil`, `lightningcss`) records it without applying it. What is refused
+is an increment with nothing to check it against: no git base, no tarball base, and not
+a `fork-build` with a pinned `source:`.
+
+What the rule cannot see is a build step that writes upstream files directly
+(`commands/build` appending to a `Cargo.toml`, a `sed` over a fetched loader); those
+belong in `patches/` or in `upstream/`, and the review checklist asks about them.
+
+### 11.2 What the published support list shows
+
+The list is built from `upstream_increments[]` and nothing else, one `increments` entry
+per increment, in `npm.json` (`supportedSoftware.riscv64[]`) and as the same JSON in
+`npm.md`'s `increments` column:
+
+```json
+"increments": [
+  {"increment": "upstream-patch",
+   "patch": "https://raw.githubusercontent.com/RuyiRepo/npm-riscv64/main/packages/@openai/codex/0.174.0/upstream/0001-riscv64-payload.patch",
+   "files": ["codex-cli/bin/codex.js", "codex-cli/scripts/build_npm_package.py"],
+   "pr": "none"},
+  {"increment": "fork-build", "patch": null, "files": [], "pr": "none",
+   "source": {"kind": "fork-release", "url": "https://github.com/fork/tool/releases/download/v1.0.0/tool.tar.gz", "sha256": "1b6c…"}}
+]
+```
+
+* `patch` is always an **absolute** URL on the source repository's branch - never a
+  path relative to the recipe, which would 404 for a page reader;
+* an increment with no patch (`fork-build`) carries `source` (kind, url, sha256) and
+  `"patch": null` with `"files": []`;
+* a recipe with no increment publishes `"increments": []`, and the `-` a markdown cell
+  may show is the renderer's, not a stored sentinel;
+* the `npm.md` cell holds this same JSON as text (the array, not a hand-rendered list of
+  links), so a parser reads either file into the same shape;
+* `pr` is the state of the pull request that would carry the increment
+  (`none`/`filed`/`merged`/`declined`), not the description: the support list answers
+  "does upstream have it yet?", and the description lives in the patch header.
 
 ## 12. Hardware verification (`physical:`)
 

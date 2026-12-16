@@ -160,6 +160,52 @@ class BuildKeyTests(unittest.TestCase):
         self.repo.write("packages/demo/1.0.0/patches/0001-probe.patch", "diff --git a c\n")
         self.assertNotEqual(before, self.key())
 
+    # --- increments the build applies (§11.1) --------------------------------
+
+    APPLIED_INCREMENT = """\
+Upstream-PR: teach the launcher what riscv64 is
+Upstream-Repo: https://github.com/example/launcher
+Upstream-Base: v1.0.0 (abc1234)
+Upstream-Files: cli/launcher.js
+
+Why: the launcher refuses the target.
+
+diff --git a/cli/launcher.js b/cli/launcher.js
+--- a/cli/launcher.js
++++ b/cli/launcher.js
+@@ -1,2 +1,3 @@
+ const PLATFORMS = {};
++PLATFORMS["riscv64"] = "@demo/launcher-linux-riscv64";
+"""
+
+    def increment_recipe(self, applies_as: str | None = "out/wrapper/bin/launcher.js") -> None:
+        stat = STAT + "\nupstream_increments:\n  - patch: upstream/0001-launcher.patch\n"
+        stat += "    touches: [cli/launcher.js]\n    pr: teach the launcher about riscv64\n"
+        if applies_as:
+            stat += f"    applies_as:\n      cli/launcher.js: {applies_as}\n"
+        self.repo.write("packages/demo/1.0.0/.stat", stat)
+        self.repo.write("packages/demo/1.0.0/upstream/0001-launcher.patch", self.APPLIED_INCREMENT)
+
+    def test_an_applied_increment_invalidates(self):
+        # the build applies it, so changing it changes the artifact
+        self.increment_recipe()
+        before = self.key()
+        self.repo.write(
+            "packages/demo/1.0.0/upstream/0001-launcher.patch",
+            self.APPLIED_INCREMENT.replace("PLATFORMS[", "PLATFORM_MAP["),
+        )
+        self.assertNotEqual(before, self.key())
+
+    def test_a_recorded_only_increment_keeps_the_key(self):
+        # recorded for the support list, applied by nothing: the artifact is unchanged
+        self.increment_recipe(applies_as=None)
+        before = self.key()
+        self.repo.write(
+            "packages/demo/1.0.0/upstream/0001-launcher.patch",
+            self.APPLIED_INCREMENT.replace("Why: the launcher refuses the target.", "Why: rewritten."),
+        )
+        self.assertEqual(before, self.key())
+
     def test_template_build_command_change_invalidates(self):
         self.assert_key_changes(
             lambda: self.repo.insert_after_step_start("build", "echo probe-build")

@@ -1609,6 +1609,55 @@ class ManifestGenerationTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.manifest(), bytes_after_first)
 
+    def test_upstream_shape_keeps_upstreams_other_platforms(self):
+        self.write_manifest({
+            "name": "@demo/widget", "version": "1.0.0",
+            "optionalDependencies": {"@demo/widget-linux-x64": "1.0.0",
+                                     "@demo/widget-darwin-arm64": "1.0.0"},
+        })
+        result = self.prepare(self.spec(manifest="upstream",
+                                        optional={"@demo/widget-linux-riscv64": "1.0.0"}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.manifest()["optionalDependencies"], {
+            "@demo/widget-linux-x64": "1.0.0",
+            "@demo/widget-darwin-arm64": "1.0.0",
+            "@demo/widget-linux-riscv64": "1.0.0",
+        })
+
+    def test_optional_dependencies_replace_drops_the_foreign_platforms(self):
+        # npm counts an optional dependency it cannot install as a failed optional
+        # dependency, and npm 9 then creates no node_modules/.bin links at all - which is
+        # how `@tloncorp/tlon-skill` installed on riscv64 ended up without `.bin/tlon`.
+        # A recipe that says its package targets one platform keeps only its own.
+        self.write_manifest({
+            "name": "@demo/widget", "version": "1.0.0",
+            "optionalDependencies": {"@demo/widget-linux-x64": "1.0.0",
+                                     "@demo/widget-darwin-arm64": "1.0.0"},
+        })
+        result = self.prepare(self.spec(manifest="upstream",
+                                        optional={"@demo/widget-linux-riscv64": "1.0.0"},
+                                        optional_replace=True))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.manifest()["optionalDependencies"],
+                         {"@demo/widget-linux-riscv64": "1.0.0"})
+        self.assertIn("dropped 2 foreign platform(s)", result.stdout)
+
+    def test_optional_dependencies_replace_is_idempotent(self):
+        manifest = {
+            "name": "@demo/widget", "version": "1.0.0",
+            "optionalDependencies": {"@demo/widget-linux-x64": "1.0.0"},
+        }
+        self.write_manifest(manifest)
+        spec = self.spec(manifest="upstream",
+                         optional={"@demo/widget-linux-riscv64": "1.0.0"},
+                         optional_replace=True)
+        first = self.prepare(spec)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        bytes_after_first = (self.dir / "package.json").read_bytes()
+        second = self.prepare(spec)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual((self.dir / "package.json").read_bytes(), bytes_after_first)
+
     def test_upstream_shape_touches_only_what_the_recipe_declares(self):
         self.write_manifest({"name": "@demo/widget", "version": "1.0.0", "main": "widget.js"})
         result = self.prepare(self.spec(manifest="upstream", main="widget.node",
@@ -1806,6 +1855,18 @@ class PublishValidationTests(unittest.TestCase):
             }])
         self.assertTrue(any("must end with 'demo-1.0.0.tgz'" in p for p in problems))
 
+    def test_optional_dependencies_replace_must_be_a_bool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = self._problems(Path(tmp), [{
+                "role": "main", "name": "demo", "version": "1.0.0", "dir": ".",
+                "optional_dependencies": ["@demo/demo-linux-riscv64"],
+                "optional_dependencies_replace": "yes",
+            }, {
+                "role": "binary", "name": "@demo/demo-linux-riscv64", "version": "1.0.0",
+                "dir": ".", "os": "linux", "cpu": "riscv64", "main": "x.node",
+            }])
+        self.assertIn("optional_dependencies_replace must be true or false", " ".join(problems))
+
     def test_base_needs_an_integrity(self):
         with tempfile.TemporaryDirectory() as tmp:
             problems = self._problems(Path(tmp), [{
@@ -1934,6 +1995,290 @@ class UpstreamIncrementTests(unittest.TestCase):
             script = render.generate_patch(patches, "packages/demo/1.0.0")
         self.assertIn("patches/build.patch", script)
         self.assertNotIn("upstream/", script)
+
+
+INCREMENT_PATCH = """\
+Upstream-PR: teach the launcher what riscv64 is
+Upstream-Repo: https://github.com/example/launcher
+Upstream-Base: v1.0.0 (abc1234)
+Upstream-Files: cli/launcher.js, cli/release.py
+
+Why: the launcher refuses the target, and the release script has no row for it.
+
+diff --git a/cli/launcher.js b/cli/launcher.js
+--- a/cli/launcher.js
++++ b/cli/launcher.js
+@@ -1,4 +1,5 @@
+ const PLATFORMS = {
+   "x86_64-unknown-linux-gnu": "@demo/launcher-linux-x64",
++  "riscv64gc-unknown-linux-gnu": "@demo/launcher-linux-riscv64",
+   "aarch64-unknown-linux-gnu": "@demo/launcher-linux-arm64",
+ };
+diff --git a/cli/release.py b/cli/release.py
+--- a/cli/release.py
++++ b/cli/release.py
+@@ -1,3 +1,4 @@
+ TARGETS = ["x86_64-unknown-linux-gnu"]
++TARGETS.append("riscv64gc-unknown-linux-gnu")
+ MATRIX = {target: {} for target in TARGETS}
+"""
+
+
+class DerivedIncrementTests(unittest.TestCase):
+    """``applies_as`` derives the build patch from upstream/, one copy only (§11.1).
+
+    The increment is the increment: the published support list links what the build
+    applies, so a mapped increment must land exactly where the build keeps the file, and
+    a file the build does not need must be dropped rather than applied at a path that
+    does not exist.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = TempRepo(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def stat(self, applies_as: str | None) -> str:
+        lines = [
+            "upstream:",
+            "  repo: https://github.com/example/launcher",
+            "  ref: v1.0.0",
+            "",
+            "artifacts:",
+            '  path: "*.node"',
+            "",
+            "npm_publish:",
+            "  - role: main",
+            '    name: "@demo/launcher"',
+            "    version: 1.0.0",
+            "    dir: .",
+            "    generate_manifest: true",
+            "",
+            "upstream_increments:",
+            "  - patch: upstream/0001-riscv64-launcher.patch",
+            "    touches: [cli/launcher.js, cli/release.py]",
+            '    pr: "teach the launcher and the release matrix about riscv64"',
+        ]
+        if applies_as:
+            lines += ["    applies_as:", f"      cli/launcher.js: {applies_as}"]
+        return "\n".join(lines) + "\n"
+
+    def recipe(self, applies_as: str | None = "out/wrapper/bin/launcher.js", build: str = "echo build"):
+        recipe = self.repo.add_recipe(
+            "@demo/launcher", "1.0.0", stat=self.stat(applies_as), build=build
+        )
+        (recipe / "upstream").mkdir()
+        (recipe / "upstream" / "0001-riscv64-launcher.patch").write_text(
+            INCREMENT_PATCH, encoding="utf-8"
+        )
+        return recipe
+
+    def render(self):
+        return render.render_target(
+            self.repo.packages, "@demo/launcher", "1.0.0", Path(REAL_TEMPLATE), {}
+        )
+
+    def test_the_mapped_file_lands_where_the_build_keeps_it(self):
+        self.recipe()
+        rendered, scripts = self.render()
+        script = scripts["patch"]
+        self.assertIn("diff --git a/out/wrapper/bin/launcher.js", script)
+        self.assertIn("+++ b/out/wrapper/bin/launcher.js", script)
+        self.assertNotIn("cli/launcher.js", script)
+        self.assertIn("apply patches", rendered)
+
+    def test_the_unmapped_file_of_a_two_file_increment_is_dropped(self):
+        self.recipe()
+        _, scripts = self.render()
+        self.assertNotIn("release.py", scripts["patch"])
+        # ...and the published increment itself still names both files.
+        self.assertIn("cli/release.py", INCREMENT_PATCH)
+
+    def test_a_derived_increment_never_uses_three_way(self):
+        # `git apply --3way` cannot merge a file that is not in the index, which is
+        # exactly where a staged wrapper lives. The derived patch applies as it is.
+        self.recipe()
+        _, scripts = self.render()
+        patch_step = scripts["patch"].split("# increment ")[1]
+        self.assertNotIn("--3way", patch_step)
+
+    def test_an_increment_only_recipe_still_gets_a_patch_step(self):
+        self.recipe()
+        rendered, scripts = self.render()
+        self.assertIn("patch", scripts)
+        self.assertIn("1 change(s)", scripts["patch"])
+
+    def test_a_recipe_without_applies_as_records_only(self):
+        self.recipe(applies_as=None)
+        rendered, scripts = self.render()
+        self.assertNotIn("patch", scripts)
+        self.assertNotIn("apply patches", rendered)
+
+    def test_a_mapping_that_matches_no_file_in_the_diff_is_an_error(self):
+        with self.assertRaises(rl.RecipeError) as caught:
+            rl.derive_increment_patch(
+                "upstream/0001-riscv64-launcher.patch",
+                INCREMENT_PATCH,
+                {"cli/absent.js": "out/wrapper/bin/absent.js"},
+            )
+        self.assertIn("applies_as maps none of the files", str(caught.exception))
+
+    def test_a_copied_or_renamed_file_cannot_be_derived(self):
+        with self.assertRaises(rl.RecipeError) as caught:
+            rl.derive_increment_patch(
+                "upstream/0001.patch",
+                "diff --git a/cli/a.js b/cli/b.js\n--- a/cli/a.js\n+++ b/cli/b.js\n",
+                {"cli/a.js": "out/a.js"},
+            )
+        self.assertIn("copied or renamed", str(caught.exception))
+
+    # --- validation ---------------------------------------------------------
+
+    def problems(self, increment: dict) -> list[str]:
+        recipe = {
+            "upstream": {"repo": "https://github.com/example/launcher", "ref": "v1.0.0"},
+            "artifacts": {"path": "*.node"},
+            "npm_publish": [
+                {"role": "main", "name": "@demo/launcher", "version": "1.0.0", "dir": "."}
+            ],
+            "upstream_increments": [increment],
+        }
+        target = rl.Target(pkg="@demo/launcher", ver="1.0.0", path=Path(self.tmp.name))
+        (Path(self.tmp.name) / "upstream").mkdir(exist_ok=True)
+        (Path(self.tmp.name) / "upstream" / "0001.patch").write_text("diff\n", encoding="utf-8")
+        return rl.validate_stat(target, recipe)
+
+    def increment(self, **extra) -> dict:
+        return {
+            "patch": "upstream/0001.patch",
+            "touches": ["cli/launcher.js"],
+            "pr": "teach the launcher about riscv64",
+            **extra,
+        }
+
+    def test_applies_as_must_name_a_file_the_increment_touches(self):
+        problems = self.problems(
+            self.increment(applies_as={"cli/other.js": "out/other.js"})
+        )
+        self.assertTrue(any("which touches does not list" in problem for problem in problems))
+
+    def test_applies_as_paths_must_be_relative_and_space_free(self):
+        problems = self.problems(
+            self.increment(applies_as={"cli/launcher.js": "/abs/launcher.js"})
+        )
+        self.assertTrue(any("must be relative" in problem for problem in problems))
+        self.assertTrue(
+            any("whitespace" in problem for problem in self.problems(
+                self.increment(applies_as={"cli/launcher.js": "out/my launcher.js"})
+            ))
+        )
+
+    def test_applies_as_must_be_a_mapping(self):
+        problems = self.problems(self.increment(applies_as=["cli/launcher.js"]))
+        self.assertTrue(any("must be a non-empty mapping" in problem for problem in problems))
+
+    def test_pr_state_is_an_enum(self):
+        problems = self.problems(self.increment(pr_state="maybe"))
+        self.assertTrue(any("pr_state" in problem for problem in problems))
+        self.assertEqual(self.problems(self.increment(pr_state="filed")), [])
+
+    # --- running the generated step -----------------------------------------
+
+    def _run_patch(self, skip_layout: bool) -> subprocess.CompletedProcess:
+        """Run the rendered patch step against a tree the increment maps onto."""
+        self.recipe()
+        _, scripts = self.render()
+        root = Path(self.tmp.name)
+        (root / "steps").mkdir()
+        (root / "steps" / "patch.sh").write_text(scripts["patch"], encoding="utf-8")
+        target = root / "src" / "out" / "wrapper" / "bin" / "launcher.js"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            'const PLATFORMS = {\n  "x86_64-unknown-linux-gnu": "@demo/launcher-linux-x64",\n'
+            '  "aarch64-unknown-linux-gnu": "@demo/launcher-linux-arm64",\n};\n',
+            encoding="utf-8",
+        )
+        if skip_layout:
+            # The build tree has no `.git` of its own and sits inside a checkout: git
+            # resolves the patch path against the outer work tree, where it does not
+            # exist, and exits 0 having applied nothing.
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+        else:
+            subprocess.run(["git", "init", "-q", str(root / "src")], check=True)
+        return subprocess.run(
+            ["bash", "steps/patch.sh"], cwd=root, capture_output=True, text=True
+        )
+
+    def test_the_generated_step_applies_the_increment(self):
+        result = self._run_patch(skip_layout=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("derived from upstream/", result.stdout)
+        patched = (Path(self.tmp.name) / "src/out/wrapper/bin/launcher.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('"riscv64gc-unknown-linux-gnu": "@demo/launcher-linux-riscv64"', patched)
+
+    def test_a_skipped_application_fails_the_step(self):
+        result = self._run_patch(skip_layout=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("was skipped, not applied", result.stderr)
+        self.assertIn("Skipped patch", result.stderr)
+
+    def test_a_fork_build_is_recorded_without_a_patch(self):
+        # bun's platform payload is built outside upstream, so there is nothing to submit
+        # and nothing to patch: the entry records where the artifact comes from instead.
+        recipe = {
+            "upstream": {"repo": "https://github.com/oven-sh/bun", "ref": "bun-v1.4.5"},
+            "source": {
+                "url": "https://github.com/fork/bun-riscv64/releases/download/v1.4.5/bun.tar.gz",
+                "sha256": "1" * 64,
+            },
+            "artifacts": {"path": "out/*.js"},
+            "npm_publish": [{"role": "main", "name": "bun", "version": "1.4.5", "dir": "."}],
+            "upstream_increments": [
+                {"pr": "no upstream path: the payload is built by a fork", "pr_state": "none"}
+            ],
+        }
+        target = rl.Target(pkg="bun", ver="1.4.5", path=Path(self.tmp.name))
+        self.assertEqual(rl.validate_stat(target, recipe), [])
+        self.assertEqual(
+            rl.fork_build_source(recipe),
+            {
+                "kind": rl.FORK_SOURCE_KIND,
+                "url": recipe["source"]["url"],
+                "sha256": recipe["source"]["sha256"],
+            },
+        )
+        del recipe["source"]
+        problems = rl.validate_stat(target, recipe)
+        self.assertTrue(any("declares no source.url" in problem for problem in problems))
+
+    def test_a_fork_build_that_lists_files_is_refused(self):
+        recipe = {
+            "source": {"url": "https://example.invalid/bun.tar.gz", "sha256": "1" * 64},
+            "artifacts": {"path": "out/*.js"},
+            "npm_publish": [{"role": "main", "name": "bun", "version": "1.4.5", "dir": "."}],
+            "upstream_increments": [
+                {
+                    "touches": ["package/install.js"],
+                    "pr": "no upstream path",
+                    "pr_state": "none",
+                }
+            ],
+        }
+        target = rl.Target(pkg="bun", ver="1.4.5", path=Path(self.tmp.name))
+        problems = rl.validate_stat(target, recipe)
+        self.assertTrue(any("must be empty without a patch" in problem for problem in problems))
+
+    def test_a_valid_applies_as_is_accepted(self):
+        self.assertEqual(
+            self.problems(
+                self.increment(applies_as={"cli/launcher.js": "out/wrapper/bin/launcher.js"})
+            ),
+            [],
+        )
 
 
 class GeneratedScriptSyntaxTests(unittest.TestCase):

@@ -1,0 +1,33 @@
+Upstream-PR: npm: list the riscv64 binding in the published wrapper manifest
+Upstream-Repo: https://github.com/parcel-bundler/lightningcss
+Upstream-Base-Tarball: https://registry.npmjs.org/lightningcss/-/lightningcss-1.33.0.tgz
+Upstream-Base-Integrity: sha512-WkUDrojuJs0xkgGf2udWxa3yGBRxPtxUkB79i6aCZLRgc7PM8fZe9TosfPDcvEpQZbuFASnHYmRLBLUbmLOIIA==
+Upstream-Files: package/package.json
+
+Why: the wrapper resolves its binding by name, so a missing optionalDependency is a
+runtime failure on that platform. The 1.33.0 tarball lists eleven of them and none for
+riscv64; adding the triples to the build table only helps a release made after that
+change, and the tarball consumers install is already published.
+
+What changes: two optionalDependencies rows in the published manifest, at the version
+they were published with. Nothing else in the tarball is touched.
+
+How: a wrapper-shim, recorded against the release artifact rather than the source tree -
+the file it changes is generated at release time, so no source checkout contains it.
+
+Note: an upstream release that includes the build-table change generates these rows itself;
+this entry records what a consumer of 1.33.0 gets from this repository meanwhile.
+
+diff --git a/package/package.json b/package/package.json
+index c9cec4e..b446afb 100644
+--- a/package/package.json
++++ b/package/package.json
+@@ -103,6 +103,8 @@
+     "lightningcss-linux-arm64-gnu": "1.33.0",
+     "lightningcss-linux-arm-gnueabihf": "1.33.0",
+     "lightningcss-linux-arm64-musl": "1.33.0",
++    "lightningcss-linux-riscv64-gnu": "1.33.0",
++    "lightningcss-linux-riscv64-musl": "1.33.0",
+     "lightningcss-linux-x64-musl": "1.33.0",
+     "lightningcss-freebsd-x64": "1.33.0",
+     "lightningcss-android-arm64": "1.33.0"

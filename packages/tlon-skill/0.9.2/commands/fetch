@@ -1,0 +1,34 @@
+#!/bin/bash
+# Clones the monorepo at the release tag and stages the wrapper's two files where the
+# patch step can reach them.
+#
+# The wrapper is not built, it is copied: upstream publishes it from these two files as
+# they are. They are staged into out/tlon-skill/ before the patch step runs, because the
+# riscv64 platform rows are derived from the increment (upstream/0001-riscv64-platforms.patch)
+# and land on the staged copy - one change, recorded once, applied where the publish step
+# reads it (§11.1).
+#
+#   out/tlon-skill/{bin/tlon.js,scripts/postinstall.js}   upstream's files plus the increment
+set -euo pipefail
+
+UPSTREAM_REPO="https://github.com/tloncorp/tlon-apps"
+UPSTREAM_REF="tlon-skill-v0.9.2"
+PKG=packages/tlon-skill
+
+echo "[fetch] route upstream: $UPSTREAM_REPO@$UPSTREAM_REF"
+rm -rf "$SRC_DIR"
+if ! git clone --quiet --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" "$SRC_DIR" 2>/dev/null; then
+  echo "  [fetch] shallow clone of '$UPSTREAM_REF' failed, retrying with a full clone" >&2
+  rm -rf "$SRC_DIR"
+  git clone --quiet "$UPSTREAM_REPO" "$SRC_DIR" || exit 1
+  git -C "$SRC_DIR" checkout --quiet "$UPSTREAM_REF" || exit 1
+fi
+
+[ -d "$SRC_DIR/$PKG" ] || { echo "ERROR: $UPSTREAM_REF has no $PKG directory" >&2; exit 1; }
+
+rm -rf "$SRC_DIR/out/tlon-skill"
+mkdir -p "$SRC_DIR/out/tlon-skill/bin" "$SRC_DIR/out/tlon-skill/scripts"
+cp -a "$SRC_DIR/$PKG/bin/tlon.js" "$SRC_DIR/out/tlon-skill/bin/tlon.js"
+cp -a "$SRC_DIR/$PKG/scripts/postinstall.js" "$SRC_DIR/out/tlon-skill/scripts/postinstall.js"
+
+echo "[fetch] tlon-apps at $SRC_DIR, wrapper staged at $SRC_DIR/out/tlon-skill (for the platform rows)"

@@ -73,7 +73,7 @@ repository.
     A  matrix job per (recipe, ABI): a recipe that declares variants: [glibc, musl]
        is two jobs, one package
     1  fetch    the upstream tree: clone at the ref .stat pins      commands/fetch
-    2  patch    the recipe's patches/*.patch, when it has any       commands/patch
+    2  patch    the increments the build needs, derived from upstream/  commands/patch
     3  build    inside the image of its toolchain and ABI           commands/build
     4  test     inside the runtime of that ABI (a mismatch fails)   commands/test
     5  cache    hit -> restore the tree; miss -> upload it          the build key
@@ -757,11 +757,20 @@ was accepted but not verified instead of claiming a check it did not do), and
 
 ## Upstream increments
 
-Every recipe that adds riscv64 support also carries the same increment written as a
-pull request for upstream, under `upstream/`. Those patches are **not applied here** -
-the recipes publish upstream's own artifacts plus our riscv64 addition - and they exist
-so the work can be offered back instead of living only in this repository. Anyone can
-read them and send them upstream as they are:
+An increment is what a consumer gets from this repository that upstream's release at the
+same version does not have: a second platform that installs, a loader that stops
+refusing riscv64, a postinstall that fetches the right binary. Three shapes, only the
+first two of which are patches:
+
+| shape | what changed | how it is recorded |
+| --- | --- | --- |
+| `upstream-patch` | a file in upstream's git repository (CI matrix row, `napi.targets`, a loader's platform table, a release script's platform entry) | `upstream/*.patch` against upstream's paths |
+| `wrapper-shim` | a file inside upstream's published tarball, which need not exist in the repository (`install.js`, the wrapper manifest) | `upstream/*.patch` based on `Upstream-Base-Tarball` |
+| `fork-build` | nothing - the artifact comes from a fork's release, pinned by `sha256` | no patch; the provenance is published with the increment |
+
+Whether upstream would accept the change is a separate question: each increment carries
+`pr_state` (`none` by default, then `filed`, `merged`, `declined`), so "we changed
+something and have not offered it yet" is a state, not an omission.
 
 | recipe | increment | upstream files |
 | --- | --- | --- |
@@ -780,16 +789,33 @@ as part of `--check-all`:
   nothing else is;
 * it mentions nothing of this repository (registry hosts, mirrors, container files),
   because a patch that does cannot be submitted;
-* the platform package name matches what napi-rs derives from the target triple
-  (`-riscv64-gnu` for `riscv64gc-unknown-linux-gnu`), and the increment actually adds
-  that target;
-* with `--check-patches-network`, `git apply --check` against the pinned upstream ref,
-  so a patch no longer applies is caught before someone opens the pull request.
+* the platform package name matches what the recipe's naming convention derives
+  (`-riscv64-gnu` for `riscv64gc-unknown-linux-gnu` under `platform_naming: napi`, the
+  `-<tag>` version suffix under `upstream-tag`), and the increment actually adds that
+  target;
+* with `--check-patches-network`, `git apply --check` against the pinned upstream ref
+  (or against the unpacked `Upstream-Base-Tarball`), so a patch that no longer applies
+  is caught before someone opens the pull request. An increment with neither base is
+  an error, never a silent skip.
 
-The distinction matters and is enforced rather than documented: `patches/` holds
-build-time patches this repository applies to make a build work, `upstream/` holds
-increments for upstream. The generated `patch` step never touches `upstream/`, and a
-test asserts that.
+One copy, applied where the build needs it: `.stat: upstream_increments[].applies_as`
+maps an upstream path to where this build finds the same file, and the rendered `patch`
+step derives the patch from `upstream/` and applies it. `patches/` therefore holds only
+build fixes a consumer never sees, and each such file says so:
+
+```
+Build-Patch: build-only
+```
+
+or, when the build does apply an increment:
+
+```
+Build-Patch: increment upstream/0001-riscv64-launcher.patch
+```
+
+`check_patches.py` refuses a `patches/` file without that header, and refuses an
+increment that is neither mapped (`applies_as`), nor tarball-based, nor `fork-build` -
+an increment nobody can check is a claim, not a record.
 
 ## Publishing the support list
 
@@ -797,8 +823,11 @@ What this repository supports is also published in two other repositories - the
 homepage reads `src/data/npm.json` (RuyiRepo.github.io) and the ruyirepo repository
 reads `data/npm.md` - and both are generated from `packages/**` here. A scheduled
 workflow opens one pull request per target repository every day at 11:00 (UTC+8). The
-`patch` column of both files links exactly the `upstream/` increments described above,
-and a recipe without one publishes `-` there.
+`increments` field of both files is exactly the increments described above, one entry
+per increment: its shape, an absolute link to the patch, the upstream files it changes
+and the state of the pull request that would carry it. A `fork-build` has no patch to
+link and carries the `source` its artifact was built from instead; a recipe without any
+increment publishes `"increments": []`.
 
 Three things about it are easy to misread. A day without package changes still
 produces a PR, because `updated_at` (and `npm.md`'s footer) carry the run's own time

@@ -31,10 +31,13 @@ class FixedLookup:
         "bufferutil": ["4.2.0"],
         "rolldown": ["1.3.3"],
         "utf-8-validate": ["6.0.6"],
-        # codex is not on the registry yet; listing it here keeps the snapshot a review
-        # surface for the row this recipe will publish, instead of leaving the only
-        # single-build/two-libc row out of the snapshot until after the fact.
+        # codex and lightningcss are not on the registry yet; listing them here keeps the
+        # snapshot a review surface for the rows these recipes will publish, instead of
+        # leaving the single-build/two-libc row (and the two increments lightningcss
+        # records) out of the snapshot until after the fact.
         "@openai/codex": ["0.174.0"],
+        "lightningcss": ["1.33.0"],
+        "bun": ["1.4.5"],
     }
 
     def versions(self, package: str) -> list[str] | None:

@@ -63,6 +63,23 @@ npm_publish:
     token_env: NODE_AUTH_TOKEN
     auth: basic
 
+# What this repository publishes beyond upstream's 1.4.5 release (docs/recipe-spec.md
+# §11). bun needs two entries, because there are two different artifacts and only one of
+# them is a patch:
+#
+#   * the wrapper (install.js + manifest) is upstream's published tarball with a riscv64
+#     path added - a wrapper-shim, checked against that tarball and its digest;
+#   * the payload itself is built by the riscv64 port and attached to its own release,
+#     which no upstream file could describe - a fork-build, recorded with the source this
+#     recipe already pins. It has no patch and changes no upstream file.
+upstream_increments:
+  - patch: upstream/0001-riscv64-installer.patch
+    touches: [package/install.js, package/package.json]
+    pr: "install the riscv64 payload without moving it"
+    pr_state: none
+  - pr: "none is possible: the payload is built from the riscv64 port's release, not by upstream"
+    pr_state: none
+
 # The published packages are installed from the group registry and run on real riscv64
 # (commands/verify). The publish job renders this for every recipe.
 physical:

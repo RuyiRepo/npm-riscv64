@@ -28,6 +28,11 @@ variants: [musl]
 # binary there in the coverage test step, not by building a second payload.
 covers: [glibc, musl]
 
+# Upstream publishes its payloads as tagged versions of the package itself
+# ("@openai/codex@0.174.0-linux-x64"), so the platform package below is named the same
+# way. check_patches.py reads this to hold the increment and the payload to one target.
+platform_naming: upstream-tag
+
 artifacts:
   musl: out/platform-riscv64/vendor/**
 
@@ -56,7 +61,8 @@ npm_publish:
     auth: basic
 
   # The wrapper: upstream's own tarball, plus one aliased optionalDependency and a
-  # two-line launcher patch that teaches it what riscv64 is (patches/0001-*.patch).
+  # two-line launcher change derived from the increment (upstream/0001-*.patch), so the
+  # wrapper a consumer gets is the wrapper this repository publishes.
   # The version stays 0.174.0 so `npm i @openai/codex` resolves to this repo's build.
   - role: main
     name: "@openai/codex"
@@ -90,3 +96,16 @@ physical:
   auth: none
   source: registry
   variants: [glibc]
+
+# What this repository publishes beyond upstream's 0.174.0 release (docs/recipe-spec.md
+# §11). It is not applied again from here: the patch step derives it through
+# `applies_as`, so the diff a reviewer reads and the diff the build applies are one
+# file. The packaging script is touched because upstream has to publish the tagged
+# payload for the alias to resolve, but this build never runs it - hence no mapping.
+upstream_increments:
+  - patch: upstream/0001-riscv64-payload.patch
+    touches: [codex-cli/bin/codex.js, codex-cli/scripts/build_npm_package.py]
+    applies_as:
+      codex-cli/bin/codex.js: out/wrapper/bin/codex.js
+    pr: "npm: build and publish a linux-riscv64 payload"
+    pr_state: none

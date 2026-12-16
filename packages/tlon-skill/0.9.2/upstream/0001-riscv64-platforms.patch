@@ -1,0 +1,49 @@
+Upstream-PR: add a linux-riscv64 platform package to the wrapper
+Upstream-Repo: https://github.com/tloncorp/tlon-apps
+Upstream-Base: tlon-skill-v0.9.2 (85b1339)
+Upstream-Files: packages/tlon-skill/bin/tlon.js, packages/tlon-skill/scripts/postinstall.js
+
+Why: the wrapper resolves the platform package from a table keyed by
+`process.platform`-`process.arch`, and both copies of that table stop at darwin-x64,
+darwin-arm64, linux-x64 and linux-arm64. On a riscv64 host the launcher and the
+postinstall script both take the same failing branch - "Unsupported platform" and an
+exit - even though the platform package is installable and correct.
+
+What changes: one row per file, pointing at the platform package name this repository
+publishes. The table is the only thing standing between a built payload and a working
+`tlon`, and there is nothing platform-specific about the row itself.
+
+How: upstream's own release builds the platform packages with
+`node scripts/build-all.js --target=<triple>`; riscv64 is not one of bun's cross targets,
+so a riscv64 build compiles natively in a riscv64 container and the row is the only source
+change needed. The tarball's other files - SKILL.md, references, the launcher logic - stay
+untouched.
+
+Note: the row is added to both the launcher and the postinstall copy because they carry
+their own tables; the postinstall one is what prints the supported-platforms list during
+install.
+
+diff --git a/packages/tlon-skill/bin/tlon.js b/packages/tlon-skill/bin/tlon.js
+index b133400..477658b 100755
+--- a/packages/tlon-skill/bin/tlon.js
++++ b/packages/tlon-skill/bin/tlon.js
+@@ -15,6 +15,7 @@ const PLATFORMS = {
+   'darwin-x64': '@tloncorp/tlon-skill-darwin-x64',
+   'linux-x64': '@tloncorp/tlon-skill-linux-x64',
+   'linux-arm64': '@tloncorp/tlon-skill-linux-arm64',
++  'linux-riscv64': '@tloncorp/tlon-skill-linux-riscv64',
+ };
+ 
+ function getBinaryPath() {
+diff --git a/packages/tlon-skill/scripts/postinstall.js b/packages/tlon-skill/scripts/postinstall.js
+index 678fe92..5c36670 100755
+--- a/packages/tlon-skill/scripts/postinstall.js
++++ b/packages/tlon-skill/scripts/postinstall.js
+@@ -16,6 +16,7 @@ const PLATFORMS = {
+   'darwin-x64': '@tloncorp/tlon-skill-darwin-x64',
+   'linux-x64': '@tloncorp/tlon-skill-linux-x64',
+   'linux-arm64': '@tloncorp/tlon-skill-linux-arm64',
++  'linux-riscv64': '@tloncorp/tlon-skill-linux-riscv64',
+ };
+ 
+ const platform = process.platform;
