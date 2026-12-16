@@ -103,3 +103,16 @@ physical:
   auth: none
   source: registry
   variants: [glibc]
+
+# What publishing this recipe changes compared with upstream's 1.16.30 (spec §11): two
+# targets in napi.targets, and two rows in the published wrapper manifest.
+# Neither is applied by the build - it cross-builds the unchanged source, and the publish
+# step writes the manifest rows. binding.js already has its riscv64 branch.
+upstream_increments:
+  - patch: upstream/0001-riscv64-target.patch
+    touches:
+      - packages/core/package.json
+    pr: "core: add the linux-riscv64 targets"
+  - patch: upstream/0002-wrapper-optional-dependency.patch
+    touches: [package/package.json]
+    pr: "npm: list the riscv64 binding in the published wrapper manifest"
