@@ -130,12 +130,16 @@ physical:
   # light standing in for two ABIs (D43, stage 6).
   variants: [glibc]
 
-# Upstream's increment, written as a pull request: the target joins napi.targets and
-# the release workflow gains a native riscv64 build row. Recorded here, never applied
-# by this recipe.
+# What publishing this recipe changes compared with upstream's 1.4.0 (spec §11): the
+# build gains the target, and the published wrapper lists the two bindings. Neither is
+# applied by the build - it cross-builds the unchanged source, and the publish step
+# writes the manifest rows.
 upstream_increments:
   - patch: upstream/riscv64-target.patch
     touches:
       - packages/rolldown/package.json
       - .github/workflows/reusable-release-build.yml
     pr: build and publish a riscv64 binding
+  - patch: upstream/0002-wrapper-optional-dependency.patch
+    touches: [package/package.json]
+    pr: "npm: list the riscv64 binding in the published wrapper manifest"
