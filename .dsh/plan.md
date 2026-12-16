@@ -1233,5 +1233,16 @@ rolldown 只需要交叉 gcc 做链接，不涉及该限制。
     「有 token 才登录」。**仍存一处不一致**：本地手工构建的两个 cross 镜像没有带
     `org.opencontainers.image.source` label（workflow 会带），所以它们与仓库的关联是靠
     "手动设为 public" 维持的；README 的本地构建示例已补上 `--label`，重建时照抄即可。
+* **运行器换 node 后的回归（2026-12-16）**：真机把 node/npm 换成官方构建后，
+  `bufferutil@4.2.0` / `utf-8-validate@6.0.6` 的 verify 报 `libnode.so.115` 缺失。
+  根因是**构建机形态泄漏到产物**：glibc 镜像装的是发行版 `node-gyp`，Debian 把
+  `addon.gypi` 改成对所有 Linux addon 无条件 `-lnode`，于是产物带
+  `NEEDED libnode.so.115`（两个 addon 本身是 Node-API，本来不需要任何 node 侧链接）。
+  构建步已改成用 npm 装的上游 `node-gyp` 并断言产物里没有 `needed libnode`；x86 上同款
+  发行版 node 复现 + 验证（发行版 node-gyp 出 `libnode.so.127`，上游 node-gyp 只出
+  `libc.so.6`，后者在官方 node 24 与发行版 node 22 下都能加载）。**待办在用户侧**：
+  registry 里仍是旧字节，两个包要重建重发后 `verify-physical` 才会转绿（`publish`
+  用 `--force` 并以 `--assert-served` 核对字节，覆盖被拒则该步失败而不是静默）。细节见
+  `change-logs/addon链接与运行器回归-2026-12-16.md`。
 * **尚未落地 / 需用户处理**：推送与跑两段演练；musl 真机 runner（有了只需把
   `physical.variants` 改成 `[glibc, musl]`）；首次 musl 发布验收。
