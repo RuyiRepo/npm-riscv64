@@ -1219,8 +1219,19 @@ rolldown 只需要交叉 gcc 做链接，不涉及该限制。
     **environment** 失败（这是机器问题不是产物问题）；报告新增 `host.libc` 与
     `variants.{verified,unverified}`，摘要表写出"glibc (not musl)"并单列 "Partially verified"；
     `commands/verify` 对另一 ABI 仍做**在场 + RISC-V 对象**检查（能查的照查，不能执行的写明不越界）。
-* **尚未落地 / 需用户处理**：推送与跑两段演练；`build toolchain images` 跑一次推四个 tag；
-  **Nexus group 里 hosted 的 `yargs@17.7.3` 是坏包**（缺 `build/index.cjs`、无 integrity → 校验静默跳过），
-  会让装 mocha 的测试步骤失败，需仓库方删掉/换成上游字节（详见
-  `.dsh/change-logs/组仓库依赖与多C库-2026-12-02.md` §7）；musl 真机 runner（有了只需把
+* **已关闭（2026-12-15 复核）**：
+  * 组仓库残缺包 —— 相关版本已从 hosted 仓库清除，请求改为代理到 npmjs.org；
+    `scripts/check_registry_holes.py --package yargs --package esbuild --verify` 实测
+    **0 个缺 integrity、0 个 dist-tag 指向残缺版、0 个文件清单不一致**，于是三处依赖级
+    `overrides` 钉子（bufferutil / utf-8-validate 的 `yargs=17.7.2`、rolldown 测试的
+    `esbuild=0.28.2`）已删除，检测工具本身保留；
+  * 四个 toolchain tag 已在 GHCR —— `:cross` `sha256:410e29d5…69c3`、`:cross-musl`
+    `sha256:1531a5b7…bec5`（两个 `linux/amd64`），`:riscv64`
+    `sha256:f45b31ac…4f0e`、`:musl` `sha256:291fc38c…beb`（多平台 manifest，含 `linux/riscv64`）；
+  * GHCR 拉取 —— 匿名 token 即可 `HEAD` 到四个 tag（HTTP 200），镜像已是 public，
+    不再依赖 `GHCR_TOKEN`；此前那次 401/403 的根因是「带错凭据后不再回退匿名」，代码已改成
+    「有 token 才登录」。**仍存一处不一致**：本地手工构建的两个 cross 镜像没有带
+    `org.opencontainers.image.source` label（workflow 会带），所以它们与仓库的关联是靠
+    "手动设为 public" 维持的；README 的本地构建示例已补上 `--label`，重建时照抄即可。
+* **尚未落地 / 需用户处理**：推送与跑两段演练；musl 真机 runner（有了只需把
   `physical.variants` 改成 `[glibc, musl]`）；首次 musl 发布验收。

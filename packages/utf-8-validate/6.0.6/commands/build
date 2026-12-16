@@ -1,13 +1,10 @@
 set -euo pipefail
 
-# The registry this build installs from serves an incomplete copy of yargs 17.7.3, the
-# CLI dependency of mocha (upstream's test runner): its build/index.cjs is missing, so
-# `npm test` dies with MODULE_NOT_FOUND before a single upstream test runs. 17.7.2 is the
-# same release line with that file present, so the pin below is what makes the suite
-# runnable at all. It is a pin on a *dependency*, not on what this recipe publishes, and
-# it goes away with the registry entry that caused it -
-# .dsh/change-logs/组仓库依赖与多C库-2026-12-02.md §14.
-npm pkg set "overrides.yargs=17.7.2"
+# This build installs from the group registry, which used to serve an incomplete copy of
+# yargs 17.7.3 (mocha's CLI dependency) and of several esbuild versions - the pin that
+# stood here is gone because those entries are no longer served (verified 2026-12-15 with
+# `scripts/check_registry_holes.py --verify`). If a test step dies on a file missing
+# inside a dependency, run that detector before adding anything back.
 
 # Install the JS side without running upstream lifecycle scripts: node-gyp-build
 # would only look for a prebuilt binary, and we want a from-source build.
