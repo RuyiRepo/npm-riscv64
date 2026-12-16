@@ -2402,6 +2402,40 @@ class AddonLinkageTests(unittest.TestCase):
                 self.assertIn("exit 1", body[index:])
 
 
+class CodexDaemonPatchTests(unittest.TestCase):
+    """The daemon exclusion has to be applied, not merely declared.
+
+    Increments whose files a published package carries are derived into the patch step;
+    this one changes a Rust source file instead, so the recipe declares it and the build
+    applies it. Both halves are pinned here, because either alone reads as "fixed" while
+    the shipped binary stays unpatched - and the failure it prevents only shows up on the
+    second launch of the TUI, on hardware.
+    """
+
+    RECIPE = REPO_ROOT / "packages" / "@openai" / "codex" / "0.174.0"
+
+    def test_the_patch_declares_only_the_tui_file(self):
+        patch = (self.RECIPE / "upstream" / "0002-riscv64-embedded-only.patch").read_text(encoding="utf-8")
+        header = patch.split("diff --git", 1)[0]
+        self.assertIn("packaged daemon", header)
+        files = [line for line in header.splitlines() if line.startswith("Upstream-Files:")]
+        self.assertEqual(len(files), 1, files)
+        self.assertIn("codex-rs/tui/src/daemon_startup.rs", files[0])
+        # The change is the exclusion arm plus the predicate it calls.
+        self.assertIn("else if !packaged_daemon_available()", patch)
+        self.assertIn("fn packaged_daemon_available() -> bool", patch)
+        self.assertIn('cfg!(target_arch = "riscv64")', patch)
+
+    def test_the_stat_declares_it_and_the_build_applies_it(self):
+        stat = (self.RECIPE / rl.STAT_FILE).read_text(encoding="utf-8")
+        self.assertIn("upstream/0002-riscv64-embedded-only.patch", stat)
+        self.assertIn("codex-rs/tui/src/daemon_startup.rs", stat)
+        build = (self.RECIPE / "commands" / "build").read_text(encoding="utf-8")
+        self.assertIn('git apply -p1 "$daemon_patch"', build)
+        # The build proves the change reached the checkout, not just that git exited 0.
+        self.assertIn('grep -q "packaged_daemon_available"', build)
+
+
 class GoldenTests(unittest.TestCase):
     """Snapshot the rendered actions so rendering drift is visible in review.
 

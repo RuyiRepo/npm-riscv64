@@ -1247,5 +1247,13 @@ rolldown 只需要交叉 gcc 做链接，不涉及该限制。
   wrapper 只有 2KB/5KB，装的时候要拉几十 MB 的 platform 包，其余小包同机同 node 均正常），
   属运行器 node 的构建/CPU 特性问题；install 步已改为按 **environment**（10）报、并写明信号，
   普通失败仍是 exit 13。`change-logs/addon链接与运行器回归-2026-12-16.md`。
+* **codex 的后台服务在 riscv64 上不可用（2026-12-16）**：真机实测 `/exit`、`/logout`
+  之后再次启动报 `unsupported packaged daemon platform linux/riscv64`。根因是
+  `prepare_install::platform_target()` 的平台表和 payload 的
+  `bin/codex-code-mode-host`（要 v8，本构建打桩）都缺这一平台，所以后台服务永远准备
+  不出来；而 TUI 的"回退到内嵌"只在第一次会话有效。已加增补
+  `upstream/0002-riscv64-embedded-only.patch`（`exclusion()` 里排除），由 `commands/build`
+  显式应用并断言（框架只派生带 `applies_as` 的增补）。**待重建重发两侧包**；
+  细节与复验步骤见 `change-logs/codex后台服务在riscv64不可用-2026-12-16.md`。
 * **尚未落地 / 需用户处理**：推送与跑两段演练；musl 真机 runner（有了只需把
   `physical.variants` 改成 `[glibc, musl]`）；首次 musl 发布验收。

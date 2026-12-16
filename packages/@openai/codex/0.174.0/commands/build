@@ -25,6 +25,25 @@ set -euo pipefail
 
 TARGET="riscv64gc-unknown-linux-musl"
 TARGET_ENV="$(echo "$TARGET" | tr 'a-z-' 'A-Z_')"
+
+# The daemon exclusion (upstream/0002-riscv64-embedded-only.patch) changes a source file
+# that no published package carries, and the patch step only derives increments whose
+# files do appear in a package (scripts/recipe_lib.py skips the rest), so this step
+# applies it - before anything is compiled, and failing loudly if it no longer fits.
+# CI exports RECIPE_DIR to the test step only; the repository is mounted at /w in the
+# build container.
+recipe_dir="${RECIPE_DIR:-/w/packages/@openai/codex/0.174.0}"
+daemon_patch="$recipe_dir/upstream/0002-riscv64-embedded-only.patch"
+[ -f "$daemon_patch" ] || { echo "ERROR: missing $daemon_patch" >&2; exit 1; }
+git apply -p1 "$daemon_patch" || {
+  echo "ERROR: $daemon_patch does not apply to this checkout (upstream drift?)" >&2
+  exit 1
+}
+grep -q "packaged_daemon_available" codex-rs/tui/src/daemon_startup.rs || {
+  echo "ERROR: the daemon exclusion is missing after applying $daemon_patch" >&2
+  exit 1
+}
+echo "[build] applied the riscv64 daemon exclusion"
 ROOT="$PWD"
 CRATE_DIR="$ROOT/codex-rs"
 VENDOR="$ROOT/out/platform-riscv64/vendor/$TARGET"

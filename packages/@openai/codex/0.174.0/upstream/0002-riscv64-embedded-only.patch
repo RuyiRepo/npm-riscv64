@@ -1,0 +1,62 @@
+Upstream-PR: tui: keep the background server off on platforms with no packaged daemon
+Upstream-Repo: https://github.com/openai/codex
+Upstream-Base: rust-v0.174.0 (2d42293)
+Upstream-Files: codex-rs/tui/src/daemon_startup.rs
+
+Why: upstream's TUI prefers a shared background server and falls back to an embedded one
+only while `allow_embedded_fallback` holds. On a platform with no packaged daemon the
+fallback covers the first launch only: after a session ends (measured on riscv64: `/exit`
+or `/logout`, then rerunning `codex`) the launch requires the shared server, so
+`prepare_install` runs and `platform_target()` has no arm for the platform -
+"unsupported packaged daemon platform linux/riscv64", with the only way out being
+`--no-daemon` on every command, resume and fork included.
+
+What changes: `exclusion()` gains one reason, taken from `packaged_daemon_available()`,
+which is false where the payload cannot be a complete local package. That makes every
+launch embedded from the first session on, instead of relying on a fallback that the
+second session does not re-take.
+
+How: the predicate is a compile-time `cfg!` on the arch, because the answer depends on
+what this build ships, not on the host: a riscv64 payload built here carries the CLI,
+`rg` and `bwrap` but not `bin/codex-code-mode-host` (its crate needs v8, which the
+cross build stubs out), so `validate_package` cannot accept it as a daemon source. The
+reason string reaches the user through the existing "Running without the shared
+background server: <reason>" warning, so nothing new is printed.
+
+Note: when upstream grows a packaged daemon for this target, the exclusion has to be
+replaced by a `platform_target()` arm plus `codex-code-mode-host` in the payload - this
+patch buys a working TUI, not the daemon feature.
+
+diff --git a/codex-rs/tui/src/daemon_startup.rs b/codex-rs/tui/src/daemon_startup.rs
+index a319362..9756e9a 100644
+--- a/codex-rs/tui/src/daemon_startup.rs
++++ b/codex-rs/tui/src/daemon_startup.rs
+@@ -70,6 +70,8 @@ pub(super) fn exclusion(
+         Some("--no-daemon")
+     } else if cli.oss {
+         Some("--oss")
++    } else if !packaged_daemon_available() {
++        Some("this platform has no packaged background server")
+     } else if workload_identity_selected {
+         Some("workload identity")
+     } else if exec_server_url.is_some() {
+@@ -86,6 +88,19 @@ pub(super) fn exclusion(
+     }
+ }
+ 
++/// Whether this build can hand its session to a packaged background server.
++///
++/// Upstream's release workflow ships a packaged daemon for the payload targets in its
++/// platform table. The riscv64 payload is built here instead: it ships the CLI, `rg` and
++/// `bwrap`, but not `bin/codex-code-mode-host`, whose crate needs v8 (this build stubs v8
++/// out). `prepare_install` therefore cannot assemble a complete local package on this
++/// platform, and its `platform_target` has no riscv64 arm at all. Without this exclusion
++/// the first launch runs embedded as a fallback and every later launch demands a shared
++/// server it cannot prepare.
++fn packaged_daemon_available() -> bool {
++    !cfg!(target_arch = "riscv64")
++}
++
+ pub(super) fn config_exclusion(
+     cli_kv_overrides: &[(String, toml::Value)],
+     loader_overrides: &LoaderOverrides,

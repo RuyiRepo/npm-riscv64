@@ -19,6 +19,14 @@
               "codex-cli/scripts/build_npm_package.py"
             ],
             "pr": "none"
+          },
+          {
+            "increment": "upstream-patch",
+            "patch": "https://raw.githubusercontent.com/RuyiRepo/npm-riscv64/main/packages/@openai/codex/0.174.0/upstream/0002-riscv64-embedded-only.patch",
+            "files": [
+              "codex-rs/tui/src/daemon_startup.rs"
+            ],
+            "pr": "none"
           }
         ]
       },
