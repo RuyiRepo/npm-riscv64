@@ -612,6 +612,9 @@ STUB_NPM = """#!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
   pack)
+    if [ -n "${STUB_PACK_SIGNAL:-}" ]; then
+      kill -"$STUB_PACK_SIGNAL" $$
+    fi
     if [ "${STUB_PACK_FAILS:-}" = "true" ]; then
       echo "stub npm: cannot reach the registry" >&2
       exit 1
@@ -632,6 +635,9 @@ case "$1" in
     ;;
   install)
     # The consumer install: the stub records that it was reached.
+    if [ -n "${STUB_INSTALL_SIGNAL:-}" ]; then
+      kill -"$STUB_INSTALL_SIGNAL" $$
+    fi
     if [ "${STUB_INSTALL_FAILS:-}" = "true" ]; then
       echo "stub npm: install failed" >&2
       exit 1
@@ -738,6 +744,34 @@ bash "$STUB_STEP"
         self.assertEqual(result.returncode, 11, result.stderr)
         self.assertIn("network or credential problem", result.stderr)
         self.assertFalse((self.consumer / "node_modules" / "@demo" / "demo").exists())
+
+    def test_a_signalled_npm_install_is_the_machine_not_the_package(self):
+        # Measured on the runner after its node/npm was replaced: two of five packages
+        # ended with "Illegal instruction" *inside* npm, and read as "the artifact does
+        # not install". A process killed by a signal says nothing about the tarball.
+        result = self.run_install(
+            {"STUB_INSTALL_FAILS": "false", "STUB_INSTALL_SIGNAL": "ILL"}
+        )
+        self.assertEqual(result.returncode, 10, result.stderr)
+        self.assertIn("died on signal 4", result.stderr)
+        self.assertIn("says nothing about @demo/demo@1.0.0", result.stderr)
+        checks = read(self.tmp / "checks.jsonl")
+        self.assertIn("died on signal 4", checks)
+        self.assertFalse((self.consumer / "node_modules" / "@demo" / "demo").exists())
+
+    def test_a_signalled_npm_pack_is_also_the_machine(self):
+        # The same shape one step earlier: packing is npm reading the registry, so a
+        # killed npm there is not "the registry cannot be read" either.
+        result = self.run_install({"STUB_PACK_SIGNAL": "SEGV"})
+        self.assertEqual(result.returncode, 10, result.stderr)
+        self.assertIn("died on signal 11", result.stderr)
+
+    def test_an_ordinary_install_failure_stays_an_install_failure(self):
+        # The guard above must not swallow the case it is next to: npm exiting 1 with a
+        # message is a verdict about the artifact's installability.
+        result = self.run_install({"STUB_INSTALL_FAILS": "true"})
+        self.assertEqual(result.returncode, 13, result.stderr)
+        self.assertIn("npm failed to install", result.stderr)
 
     def test_the_fallback_tarball_is_used_when_the_report_is_unverified(self):
         result = self.run_install({"STUB_PACK_FAILS": "true", "PHYSICAL_FALLBACK": "true"})
