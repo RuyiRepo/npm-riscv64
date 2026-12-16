@@ -18,7 +18,7 @@
 #   1. builds next-swc for riscv64, per C library, and publishes it under the name the
 #      loader looks for (@next/swc-linux-riscv64-gnu / -musl);
 #   2. republishes the "next" wrapper with those two optional dependencies;
-#   3. adds riscv64 to the wrapper's allow-list of native platforms (commands/fetch),
+#   3. adds riscv64 to the wrapper's allow-list of native platforms (upstream/0002),
 #      because the loader consults that list before it requires anything - without the
 #      edit the binding would install and never load.
 #
@@ -98,3 +98,25 @@ physical:
   # The runner is a glibc riscv64 machine; the musl package is checked for presence and
   # architecture only, and the report says it was not executed.
   variants: [glibc]
+
+# What publishing this recipe changes compared with upstream's 16.5.1 (spec §11). Only
+# the loader patch is applied by the build (applies_as, in the generated patch step); the
+# target patch is for upstream's repository, and the manifest rows are written by the
+# publish step.
+upstream_increments:
+  - patch: upstream/0001-riscv64-target.patch
+    touches:
+      - packages/next-swc/package.json
+      - packages/next/src/build/swc/index.ts
+    pr: "next-swc: add the linux-riscv64 targets"
+  - patch: upstream/0002-loader-allow-list.patch
+    touches:
+      - package/dist/build/swc/index.js
+      - package/dist/esm/build/swc/index.js
+    applies_as:
+      package/dist/build/swc/index.js: out/next/dist/build/swc/index.js
+      package/dist/esm/build/swc/index.js: out/next/dist/esm/build/swc/index.js
+    pr: "npm: let the published loader load the riscv64 binding"
+  - patch: upstream/0003-wrapper-optional-dependency.patch
+    touches: [package/package.json]
+    pr: "npm: list the riscv64 binding in the published wrapper manifest"

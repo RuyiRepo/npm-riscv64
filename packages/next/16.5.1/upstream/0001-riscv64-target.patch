@@ -1,0 +1,53 @@
+Upstream-PR: next-swc: add the linux-riscv64 targets
+Upstream-Repo: https://github.com/vercel/next.js
+Upstream-Base: v16.5.1 (22ab079)
+Upstream-Files: packages/next-swc/package.json, packages/next/src/build/swc/index.ts
+
+Why: next-swc (Turbopack and Next's SWC transforms) is not built for riscv64, and
+the loader's allow-list would not load it if it were.
+
+What changes: the two riscv64 triples in napi.targets and riscv64 in
+getSupportedArchTriples().
+
+Not included: the platform package directories under
+crates/next-napi-bindings/npm/, which `napi create-npm-dirs` generates from
+napi.targets.
+
+Not included: a row in the release workflow (.github/workflows/build_and_deploy.yml).
+This repository cross-builds both targets from a tree without this patch, with
+cargo and a riscv64 gcc; how upstream's runners should do it is left to upstream.
+
+diff --git a/packages/next-swc/package.json b/packages/next-swc/package.json
+index 929385b9..fcd9c3e8 100644
+--- a/packages/next-swc/package.json
++++ b/packages/next-swc/package.json
+@@ -34,6 +34,8 @@
+       "aarch64-apple-darwin",
+       "x86_64-unknown-linux-musl",
+       "aarch64-unknown-linux-musl",
++      "riscv64gc-unknown-linux-gnu",
++      "riscv64gc-unknown-linux-musl",
+       "aarch64-pc-windows-msvc",
+       "wasm32-wasip1-threads"
+     ]
+diff --git a/packages/next/src/build/swc/index.ts b/packages/next/src/build/swc/index.ts
+index cdf99490..a6cff757 100644
+--- a/packages/next/src/build/swc/index.ts
++++ b/packages/next/src/build/swc/index.ts
+@@ -79,6 +79,16 @@ export function getSupportedArchTriples(): Record<string, any> {
+       // linux[x64] includes `gnux32` abi, with x64 arch.
+       x64: linux.x64.filter((triple) => triple.abi !== 'gnux32'),
+       arm64: linux.arm64,
++      riscv64: [
++        ...(linux.riscv64 || []),
++        {
++          platform: 'linux',
++          arch: 'riscv64',
++          abi: 'musl',
++          platformArchABI: 'linux-riscv64-musl',
++          raw: 'riscv64gc-unknown-linux-musl',
++        },
++      ],
+       // This target is being deprecated, however we keep it in `knownDefaultWasmFallbackTriples` for now
+       arm: linux.arm,
+     },

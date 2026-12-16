@@ -1,0 +1,64 @@
+Upstream-PR: npm: let the published loader load the riscv64 binding
+Upstream-Repo: https://github.com/vercel/next.js
+Upstream-Base-Tarball: https://registry.npmjs.org/next/-/next-16.5.1.tgz
+Upstream-Base-Integrity: sha512-xGxfPz9+YECp/Cc9ayKaIYvAJ9QvsHIcI3EI2dffX0f4XRN6JJTOGuys7zZVvQPfYCC5turaww9qfpUjrhGCHw==
+Upstream-Files: package/dist/build/swc/index.js, package/dist/esm/build/swc/index.js
+
+Why: the loader does not require a platform package for every triple it knows. It
+asks getSupportedArchTriples(), an allow-list naming linux x64, arm64 and arm. On
+riscv64 the list is empty, so next warns that there are no native bindings, falls
+back to Wasm, and `next build` stops with "Turbopack is not supported on this
+platform (linux/riscv64)". Publishing the binding alone changes nothing.
+
+What changes: a riscv64 entry in that list, in the CommonJS and ESM builds of the
+loader. The bundled triples table knows only linux-riscv64-gnu, so the musl triple
+is written next to it in the shape the table uses elsewhere.
+
+How: a wrapper-shim against the release tarball. The recipe's patch step applies
+exactly this diff to the wrapper it republishes (.stat: applies_as). The same
+change in TypeScript is part of 0001-riscv64-target.patch.
+
+diff --git a/package/dist/build/swc/index.js b/package/dist/build/swc/index.js
+index fe7abea..0ed7c68 100644
+--- a/package/dist/build/swc/index.js
++++ b/package/dist/build/swc/index.js
+@@ -154,6 +154,17 @@ function getSupportedArchTriples() {
+             // linux[x64] includes `gnux32` abi, with x64 arch.
+             x64: linux.x64.filter((triple)=>triple.abi !== 'gnux32'),
+             arm64: linux.arm64,
++            // riscv64: @next/swc-linux-riscv64-gnu and -musl
++            riscv64: [
++                ...linux.riscv64 || [],
++                {
++                    platform: 'linux',
++                    arch: 'riscv64',
++                    abi: 'musl',
++                    platformArchABI: 'linux-riscv64-musl',
++                    raw: 'riscv64gc-unknown-linux-musl'
++                }
++            ],
+             // This target is being deprecated, however we keep it in `knownDefaultWasmFallbackTriples` for now
+             arm: linux.arm
+         },
+diff --git a/package/dist/esm/build/swc/index.js b/package/dist/esm/build/swc/index.js
+index 2d68747..55409e4 100644
+--- a/package/dist/esm/build/swc/index.js
++++ b/package/dist/esm/build/swc/index.js
+@@ -32,6 +32,17 @@ function infoLog(...args) {
+             // linux[x64] includes `gnux32` abi, with x64 arch.
+             x64: linux.x64.filter((triple)=>triple.abi !== 'gnux32'),
+             arm64: linux.arm64,
++            // riscv64: @next/swc-linux-riscv64-gnu and -musl
++            riscv64: [
++                ...linux.riscv64 || [],
++                {
++                    platform: 'linux',
++                    arch: 'riscv64',
++                    abi: 'musl',
++                    platformArchABI: 'linux-riscv64-musl',
++                    raw: 'riscv64gc-unknown-linux-musl'
++                }
++            ],
+             // This target is being deprecated, however we keep it in `knownDefaultWasmFallbackTriples` for now
+             arm: linux.arm
+         },
