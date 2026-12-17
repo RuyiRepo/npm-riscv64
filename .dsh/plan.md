@@ -1263,5 +1263,12 @@ rolldown 只需要交叉 gcc 做链接，不涉及该限制。
   见 `change-logs/硬件复验-addon已执行与SIGILL仍随机-2026-12-17.md`。同一次复验还暴露出 verify
   步把"已执行"报成"out of scope"（ABI 从文件名推导时把 `.node` 当成了 ABI），已改为由
   `PHYSICAL_HOST_LIBC` 单一来源决定，两处都有测试钉住。
+* **rolldown 两版共用一份脚本（2026-12-17）**：1.3.3 与 1.4.0 的 `fetch/build/test/verify`
+  收进 `packages/rolldown/common/commands`，版本目录只留自己的数据（`fetch.env` 的 digest、
+  `tests/extra-*.sh` 的 vite 检查、`rust-toolchain.toml` 的 pin 由共享 build 直接读）。
+  `RECIPE_DIR` 因此也传给了 fetch 步与物理验证步，`fetch.env` 计入构建键。规则写进
+  `docs/recipe-spec.md` §4 与新增 §14，`SharedLayerTests` / `test_build_key` 钉住；记录见
+  `change-logs/rolldown配方合并与1.4.0硬件判定-2026-12-17.md`。同一次真机跑里
+  `rolldown@1.4.0` 判 environment（SIGILL 打在 `npm install <本地 tgz>`，1.3.3 同 job 为 ok）。
 * **尚未落地 / 需用户处理**：推送与跑两段演练；musl 真机 runner（有了只需把
   `physical.variants` 改成 `[glibc, musl]`）；首次 musl 发布验收。
