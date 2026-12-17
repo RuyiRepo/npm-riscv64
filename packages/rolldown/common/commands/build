@@ -38,22 +38,25 @@ test -d "$WRAPPER/dist" || {
 }
 
 # Every release pins its compiler in rust-toolchain.toml, and the cross image ships one
-# default toolchain with the riscv64 target installed. Left alone, rustup installs the
-# pinned version on first use *without* that target and the build stops at the first
-# crate ("the riscv64gc-unknown-linux-gnu target may not be installed" - measured on
-# v1.4.0, which pins 1.100.1 against an image default of 1.100.0). Installing the pin
-# up front, with the target, is what makes the pin and the cross build agree. A release
-# pinned to the toolchain the image already runs (v1.3.3 pins 1.100.0) installs nothing.
+# default toolchain with the riscv64 targets already installed. What the build needs is
+# not "the pinned channel" but "the pinned channel *with this target's std*": rustup
+# auto-installs a pinned channel lazily and brings only the host std (it says so, and calls
+# that deprecated), so the build stopped at the first crate with "can't find crate for
+# `core`" - measured on v1.4.0 for both ABIs, whose pin is 1.100.1 against an image default
+# of 1.100.0. Asking rustup for the target is what makes the pin and the cross build agree;
+# asking it for the *version* is not, because `rustup show active-toolchain` reports the
+# selected toolchain (it honours rust-toolchain.toml), so a version comparison always
+# answers "already selected" and skips the install that carries `--target`.
 toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null || true)"
-# `|| true`: pipefail would otherwise turn "rustup is not on PATH" into an abort.
-active="$(rustup show active-toolchain 2>/dev/null | awk '{print $1}' || true)"
-active="${active%%-*}"
-if [ -n "$toolchain" ] && [ "$toolchain" != "$active" ]; then
-  echo "[build] installing the pinned toolchain $toolchain (image default: ${active:-unknown})"
-  rustup toolchain install "$toolchain" --profile minimal --target "$TARGET" --no-self-update
-fi
 if [ -n "$toolchain" ]; then
   export RUSTUP_TOOLCHAIN="$toolchain"
+  # `|| true`: pipefail would otherwise turn "rustup is not on PATH" into an abort.
+  if rustup target list --installed --toolchain "$toolchain" 2>/dev/null | grep -qx "$TARGET"; then
+    echo "[build] toolchain $toolchain already provides $TARGET"
+  else
+    echo "[build] installing toolchain $toolchain with $TARGET (rustup's lazy install brings only the host std)"
+    rustup toolchain install "$toolchain" --profile minimal --target "$TARGET" --no-self-update
+  fi
 else
   echo "[build] no channel in rust-toolchain.toml; building with the image's toolchain"
 fi

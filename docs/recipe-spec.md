@@ -1408,7 +1408,7 @@ What each mechanism carries, and why the split is where it is:
 | a tag, an address, a filename | nowhere - derived | `version="$(basename "$RECIPE_DIR")"` |
 | an extra test | `tests/extra-test.sh` | sourced when present |
 | an extra hardware assertion | `tests/extra-verify.sh` | sourced when present |
-| a compiler pin | nowhere - it is upstream's `rust-toolchain.toml` | the shared build reads it from the checkout and installs the pin only when it is not the toolchain the image already runs |
+| a compiler pin | nowhere - it is upstream's `rust-toolchain.toml` | the shared build reads it from the checkout and makes sure that channel has this target's std, installing the pin with `--target` when rustup says the target is missing (asking for the *version* is not enough: `rustup show active-toolchain` honours the pin file, so it always answers "already selected") |
 
 Two consequences worth stating out loud, because they are the point:
 

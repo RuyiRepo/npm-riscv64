@@ -87,3 +87,53 @@ packages/rolldown/
    所以不需要为了这次合并重发 1.4.0；但要不要重发由你按版本策略定）。
 2. SIGILL 的现场（§1 三条命令）仍然是这轮硬件验证能变绿的唯一前提：`rolldown@1.4.0` 的
    安装本身没毛病，`npm pack` 都成功了。
+
+## 6. 合并引入的回归：拿 pin 跟"active toolchain"比较（已修，`7a597f5` 之后）
+
+**现象**：13 个包正常，`rolldown@1.4.0` 的两个变体都在 `cargo build`
+第一步死在 `error[E0463]: can't find crate for 'core' / 'std'`，并提示
+`the riscv64gc-unknown-linux-musl target may not be installed`；日志里**没有**
+`[build] installing the pinned toolchain ...` 那一行。
+
+**根因**：`rustup show active-toolchain` **会读工作区的 `rust-toolchain.toml`**：
+
+```
+info: syncing channel updates for 1.100.1-x86_64-unknown-linux-gnu
+warn: the missing active toolchain `1.100.1-x86_64-unknown-linux-gnu` has been auto-installed
+warn: auto-installation is deprecated for most `rustup` commands
+1.100.1-x86_64-unknown-linux-gnu (overridden by '/tmp/ws/rust-toolchain.toml')
+```
+
+我把它当成"镜像默认工具链"去比，`pin == active` 就判定"不用装"，于是**那次带
+`--target` 的安装被跳过**；而 rustup 自己的惰性自动安装只带 **host std**。镜像实测：
+`npm-riscv64/toolchain:cross-musl` 默认 1.100.0，pin 1.100.1 自动装好后只有
+`x86_64-unknown-linux-gnu` 一个 target —— 两个变体因此同样失败（差异只在 libc，不在版本）。
+1.3.3 恰好没暴露，因为它的 pin 就等于镜像默认（本来也不需要装）。
+
+**修复**（`packages/rolldown/common/commands/build`）：不再问"版本对不对"，问 rustup
+**这个工具链有没有这个 target 的 std**：
+
+```bash
+export RUSTUP_TOOLCHAIN="$toolchain"
+if rustup target list --installed --toolchain "$toolchain" 2>/dev/null | grep -qx "$TARGET"; then
+  echo "[build] toolchain $toolchain already provides $TARGET"
+else
+  echo "[build] installing toolchain $toolchain with $TARGET (rustup's lazy install brings only the host std)"
+  rustup toolchain install "$toolchain" --profile minimal --target "$TARGET" --no-self-update
+fi
+```
+
+**镜像内实测**（`docker run npm-riscv64/toolchain:cross-musl`，翻出一个临时 crate 编译到两个 target）：
+
+| 状态 | 结果 |
+| --- | --- |
+| pin 1.100.1、rustup 只有 host std（= 这次失败的现场） | 装上 `rust-std`，`cargo build --release --target riscv64gc-unknown-linux-{musl,gnu}` 都 `Finished` |
+| pin 1.100.0（= 镜像默认，镜像自带 gnu+musl std） | 打印 `already provides`，不安装、不多花时间 |
+
+**回归守卫**：`tests/test_render.py::SharedLayerTests::test_the_shared_build_asks_rustup_for_the_target_not_the_version`
+—— 活行里必须有 `rustup target list --installed --toolchain`，且**不许**出现
+`rustup show active-toolchain`（注释里讲这个坑可以）。
+
+门禁：**635 tests OK**；`render --check-all` 9 配方 0 失败；golden 只有
+`rolldown-1.3.3/steps/build.sh` 变化（1.3.3 也因此从"无 toolchain 块"变成"有，但每次
+都打印 already provides"）。

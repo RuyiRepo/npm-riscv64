@@ -1270,5 +1270,9 @@ rolldown 只需要交叉 gcc 做链接，不涉及该限制。
   `docs/recipe-spec.md` §4 与新增 §14，`SharedLayerTests` / `test_build_key` 钉住；记录见
   `change-logs/rolldown配方合并与1.4.0硬件判定-2026-12-17.md`。同一次真机跑里
   `rolldown@1.4.0` 判 environment（SIGILL 打在 `npm install <本地 tgz>`，1.3.3 同 job 为 ok）。
+  合并时把 toolchain 判断写成"pin ≠ active 才装"，但 `rustup show active-toolchain` 会读
+  `rust-toolchain.toml`、永远等于 pin，于是带 `--target` 的安装被跳过（两个 ABI 都死
+  `E0463: can't find crate for core`）；已改为"问 rustup 该工具链有没有这个 target 的 std"，
+  镜像内两个 ABI 实测通过，守卫见 `SharedLayerTests`。
 * **尚未落地 / 需用户处理**：推送与跑两段演练；musl 真机 runner（有了只需把
   `physical.variants` 改成 `[glibc, musl]`）；首次 musl 发布验收。

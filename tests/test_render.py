@@ -2804,6 +2804,23 @@ class SharedLayerTests(unittest.TestCase):
                     self.assertNotIn(f"rolldown-{version}", live, f"{name} names {version}")
                     self.assertNotIn(f'"${version}"', live)
 
+    def test_the_shared_build_asks_rustup_for_the_target_not_the_version(self):
+        """The trap: `rustup show active-toolchain` honours rust-toolchain.toml.
+
+        Comparing the pin against it always answers "already selected", so the branch
+        carrying `--target` never ran and rustup's own lazy auto-install brought only the
+        host std - both ABIs of v1.4.0 then stopped at the first crate with "can't find
+        crate for `core`". What the build needs is the target's std, so it asks for that.
+        """
+        text = (self.PACKAGE / "common" / "commands" / "build").read_text(encoding="utf-8")
+        # Live lines only: the comment explains the trap by naming it.
+        live = "\n".join(
+            line for line in text.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertIn('rustup target list --installed --toolchain "$toolchain"', live)
+        self.assertIn('--target "$TARGET" --no-self-update', live)
+        self.assertNotIn("rustup show active-toolchain", live)
+
     def test_each_version_pins_its_own_wrapper_digest(self):
         for version in self.VERSIONS:
             pin = (self.PACKAGE / version / "fetch.env").read_text(encoding="utf-8")
