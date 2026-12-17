@@ -1,0 +1,29 @@
+Upstream-PR: npm: list the riscv64 binding in the published wrapper manifest
+Upstream-Repo: https://github.com/rolldown/rolldown
+Upstream-Base-Tarball: https://registry.npmjs.org/rolldown/-/rolldown-1.4.0.tgz
+Upstream-Base-Integrity: sha512-Ta8smLdthVphb6Zmlyv4YisqDiIYDEbBq1YredOKKeZ2BiA20iQNdXH2Ox6k8y0g+sqH3JOu46rvnaU2MmO8nQ==
+Upstream-Files: package/package.json
+
+Why: npm installs a platform binding only when the wrapper lists it in
+optionalDependencies. The published 1.4.0 manifest lists none for riscv64, and
+adding the target to the build only helps a release made after that change.
+
+What changes: two optionalDependencies rows in the published manifest, at the
+version the bindings are published with. Nothing else in the tarball is touched.
+
+How: a wrapper-shim recorded against the release tarball, because these rows are
+generated at release time and no source checkout contains them.
+
+diff --git a/package/package.json b/package/package.json
+index ef501de..e879f6c 100644
+--- a/package/package.json
++++ b/package/package.json
+@@ -129,6 +129,8 @@
+     "@rolldown/binding-android-arm-eabi": "1.4.0",
+     "@rolldown/binding-linux-arm-gnueabihf": "1.4.0",
+     "@rolldown/binding-linux-ppc64-gnu": "1.4.0",
++    "@rolldown/binding-linux-riscv64-gnu": "1.4.0",
++    "@rolldown/binding-linux-riscv64-musl": "1.4.0",
+     "@rolldown/binding-linux-s390x-gnu": "1.4.0",
+     "@rolldown/binding-wasm32-wasi": "1.4.0",
+     "@rolldown/binding-darwin-x64": "1.4.0",

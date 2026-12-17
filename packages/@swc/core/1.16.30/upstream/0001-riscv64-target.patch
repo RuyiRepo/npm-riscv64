@@ -1,0 +1,32 @@
+Upstream-PR: core: add the linux-riscv64 targets
+Upstream-Repo: https://github.com/swc-project/swc
+Upstream-Base: v1.16.30 (da79677)
+Upstream-Files: packages/core/package.json
+
+Why: @swc/core has no riscv64 binding, although binding.js already probes
+@swc/core-linux-riscv64-gnu and -musl.
+
+What changes: the two riscv64 triples in napi.targets.
+
+Not included: the platform package directories under packages/core/scripts/npm/,
+which `napi create-npm-dirs` generates from napi.targets.
+
+Note for musl: the Wasm plugin runtime (wasmer) does not compile for
+riscv64gc-unknown-linux-musl, so that target has to be built with
+--no-default-features --features swc_v1, as armv7 and ppc64le already are.
+
+Not included: rows in .github/workflows/publish-npm-package.yml.
+
+diff --git a/packages/core/package.json b/packages/core/package.json
+index 9116f20a3..30c4e4d95 100644
+--- a/packages/core/package.json
++++ b/packages/core/package.json
+@@ -34,6 +34,8 @@
+             "x86_64-unknown-linux-gnu",
+             "powerpc64le-unknown-linux-gnu",
+             "s390x-unknown-linux-gnu",
++            "riscv64gc-unknown-linux-gnu",
++            "riscv64gc-unknown-linux-musl",
+             "x86_64-unknown-linux-musl",
+             "i686-pc-windows-msvc",
+             "armv7-unknown-linux-gnueabihf",
