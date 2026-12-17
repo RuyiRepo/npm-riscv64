@@ -275,6 +275,9 @@ environment_gate() {
     host_libc="musl"
   fi
   physical_fact libc "$host_libc"
+  # Exported so a verify step decides "which ABI can run here" from the same detector
+  # that produced the unverified list above, instead of re-deriving it from a file name.
+  export PHYSICAL_HOST_LIBC="$host_libc"
   local wanted="${PHYSICAL_VARIANTS:-}"
   if [ -n "$wanted" ]; then
     case " $wanted " in

@@ -2392,6 +2392,27 @@ class AddonLinkageTests(unittest.TestCase):
                 self.assertIn('"$GYP" rebuild', body)
                 self.assertNotIn("\nnode-gyp rebuild", body)
 
+    def test_each_verify_step_takes_the_abi_from_the_wrapper(self):
+        """The ABI that ran is the wrapper's call, not a reading of the file name.
+
+        Measured on hardware 2026-12-16: parsing ``basename "$binding"`` as
+        ``${x##*.}`` then ``${x%%.*}`` turns ``bufferutil.glibc.node`` into ``node``, so
+        both companion ABIs were reported "execution is out of scope" although the
+        glibc one had just loaded. The wrapper already detects the host libc for its own
+        unverified list, so that value is used and the name is only a fallback.
+        """
+        for pkg, ver in self.RECIPES:
+            body = (REPO_ROOT / "packages" / pkg / ver / "commands/verify").read_text(encoding="utf-8")
+            with self.subTest(recipe=f"{pkg}@{ver}"):
+                self.assertIn('executed_abi="${PHYSICAL_HOST_LIBC:-}"', body)
+                # Fallback order matters: strip the extension before reading the segment.
+                index = body.index('executed_abi="${PHYSICAL_HOST_LIBC:-}"')
+                self.assertIn('executed_abi="${executed_abi%.node}"', body[index:])
+                self.assertLess(
+                    body.index('executed_abi="${executed_abi%.node}"'),
+                    body.index('executed_abi="${executed_abi##*.}"'),
+                )
+
     def test_each_gyp_build_refuses_a_libnode_link(self):
         for pkg, ver in self.RECIPES:
             body = self.build_script(pkg, ver)

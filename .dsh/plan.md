@@ -1255,5 +1255,13 @@ rolldown 只需要交叉 gcc 做链接，不涉及该限制。
   `upstream/0002-riscv64-embedded-only.patch`（`exclusion()` 里排除），由 `commands/build`
   显式应用并断言（框架只派生带 `applies_as` 的增补）。**待重建重发两侧包**；
   细节与复验步骤见 `change-logs/codex后台服务在riscv64不可用-2026-12-16.md`。
+* **硬件复验（2026-12-17）**：addon 的 node-gyp 修复在真机生效——`bufferutil@4.2.0`、
+  `utf-8-validate@6.0.6`、`rolldown@1.3.3` 三条 `verify-physical` 判 ok（glibc，musl 未验），
+  说明重发后的字节在 node 24/riscv64 上能装载执行。`@openai/codex` 仍是 environment(code 10)：
+  `npm pack` 被 SIGILL 打断，而同一类安装命令手跑成功、CPU 也有 node 没声明的向量扩展，
+  所以"缺 CPU 特性"与大负载两个猜测都被否证，剩下的现场（循环复现、`--jitless`、dmesg sepc）
+  见 `change-logs/硬件复验-addon已执行与SIGILL仍随机-2026-12-17.md`。同一次复验还暴露出 verify
+  步把"已执行"报成"out of scope"（ABI 从文件名推导时把 `.node` 当成了 ABI），已改为由
+  `PHYSICAL_HOST_LIBC` 单一来源决定，两处都有测试钉住。
 * **尚未落地 / 需用户处理**：推送与跑两段演练；musl 真机 runner（有了只需把
   `physical.variants` 改成 `[glibc, musl]`）；首次 musl 发布验收。

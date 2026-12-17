@@ -249,6 +249,22 @@ class PhysicalTemplateTests(unittest.TestCase):
                     bare.append("%s (line %d)" % (part, number))
         self.assertEqual(bare, [], "these locals are declared without a value: %s" % bare)
 
+    def test_the_verify_step_can_ask_the_wrapper_which_abi_this_runner_provides(self):
+        """One detector decides both the unverified list and which ABI can run.
+
+        A verify step that re-derives the ABI from a prebuild's *file name* is a second
+        source of truth, and it read `.node` as the ABI on hardware (both companions
+        then reported "execution is out of scope" while the glibc one had in fact run).
+        """
+        outputs = render_physical(self.tmp)
+        wrapper = read(outputs["steps/physical.sh"])
+        self.assertIn('export PHYSICAL_HOST_LIBC="$host_libc"', wrapper)
+        # The export has to follow the fact it is derived from, not precede it.
+        self.assertLess(
+            wrapper.index('physical_fact libc "$host_libc"'),
+            wrapper.index('export PHYSICAL_HOST_LIBC="$host_libc"'),
+        )
+
     def test_a_single_abi_recipe_promises_no_unverified_variant(self):
         outputs = render_physical(self.tmp)
         wrapper = read(outputs["steps/physical.sh"])

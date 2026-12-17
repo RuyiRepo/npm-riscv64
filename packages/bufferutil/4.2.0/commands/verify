@@ -121,9 +121,17 @@ physical_elf "$binding" || exit 14
 # wrapper reports the other as not verified. What the other ABI's file still has to
 # satisfy is presence and architecture: a package that shipped one prebuild while
 # promising two must not pass this run unnoticed.
-executed_abi="$(basename "$binding")"
-executed_abi="${executed_abi##*.}"
-executed_abi="${executed_abi%%.*}"
+# Which ABI just ran comes from the wrapper's own detector (PHYSICAL_HOST_LIBC), the
+# same one that decided which ABI is unverified - not from parsing the file name. The
+# name is kept as a fallback for a hand-run of this step: prebuilds are named
+# <pkg>.<abi>.node, so the ABI is the stem's last dotted segment, and the extension has
+# to be stripped first or `.node` reads as the ABI.
+executed_abi="${PHYSICAL_HOST_LIBC:-}"
+if [ -z "$executed_abi" ]; then
+  executed_abi="$(basename "$binding")"
+  executed_abi="${executed_abi%.node}"
+  executed_abi="${executed_abi##*.}"
+fi
 for abi in glibc musl; do
   companion="$pkg_dir/prebuilds/linux-riscv64/$pkg.$abi.node"
   if [ ! -f "$companion" ]; then
