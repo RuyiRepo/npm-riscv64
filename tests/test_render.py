@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -2747,6 +2748,127 @@ class RepoIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[ OK ]", result.stdout)
+
+
+class SharedLayerTests(unittest.TestCase):
+    """rolldown shares one copy of every step across its releases (§4).
+
+    Two versions of the same upstream project differ in their pins and in what they
+    check, not in how they fetch, build or run. What makes that possible here:
+    ``common/`` holds the snippets, the version directory holds the pins (``fetch.env``)
+    and its release-specific fragments (``tests/extra-test.sh``), and the shared snippet
+    sources the fragment when it exists. The tests below exist because each half is
+    individually plausible and together they are the thing that must not drift: a pin
+    file nobody reads, a fragment nobody sources, a version literal creeping back into
+    the shared script.
+    """
+
+    PACKAGE = REPO_ROOT / "packages" / "rolldown"
+    VERSIONS = ("1.3.3", "1.4.0")
+
+    def layers(self, version: str):
+        target = rl.find_target(self.PACKAGE.parent, "rolldown", version)
+        return rl.resolve_layers(self.PACKAGE.parent, target)
+
+    def test_every_step_comes_from_the_common_layer(self):
+        for version in self.VERSIONS:
+            layers = self.layers(version)
+            with self.subTest(version=version):
+                self.assertEqual(layers.problems, [])
+                for name in ("fetch", "build", "test", "verify"):
+                    self.assertIn(name, layers.commands)
+                    self.assertEqual(
+                        layers.commands[name].parent,
+                        self.PACKAGE / "common" / "commands",
+                        f"{name} for {version} is not the shared one",
+                    )
+                # Nothing left over in the version layer: a second copy would be the
+                # duplication this merge exists to remove, and it would silently win.
+                self.assertFalse((self.PACKAGE / version / "commands").exists())
+
+    def test_the_shared_snippets_carry_no_version_of_their_own(self):
+        # Comments may name a release to explain a measurement (that is how this
+        # repository records what it saw). Code may not: a version inside the shared
+        # snippet means the pin moved back in, and the next release would need a copy.
+        def code_only(text: str) -> str:
+            return "\n".join(
+                line for line in text.splitlines() if not line.lstrip().startswith("#")
+            )
+
+        for name in ("fetch", "build", "test", "verify"):
+            text = (self.PACKAGE / "common" / "commands" / name).read_text(encoding="utf-8")
+            live = code_only(text)
+            with self.subTest(snippet=name):
+                for version in self.VERSIONS:
+                    self.assertNotIn("v" + version, live, f"{name} names v{version}")
+                    self.assertNotIn(f"rolldown-{version}", live, f"{name} names {version}")
+                    self.assertNotIn(f'"${version}"', live)
+
+    def test_each_version_pins_its_own_wrapper_digest(self):
+        for version in self.VERSIONS:
+            pin = (self.PACKAGE / version / "fetch.env").read_text(encoding="utf-8")
+            with self.subTest(version=version):
+                match = re.search(r"GLUE_SHA512=([0-9a-f]{128})", pin)
+                self.assertIsNotNone(match, "a sha512 pin is missing")
+        digests = {
+            version: re.search(
+                r"GLUE_SHA512=([0-9a-f]{128})",
+                (self.PACKAGE / version / "fetch.env").read_text(encoding="utf-8"),
+            ).group(1)
+            for version in self.VERSIONS
+        }
+        self.assertEqual(len(set(digests.values())), len(digests), "the releases share a digest")
+
+    def test_the_shared_steps_source_the_release_fragments(self):
+        test_snippet = (self.PACKAGE / "common" / "commands" / "test").read_text(encoding="utf-8")
+        verify_snippet = (self.PACKAGE / "common" / "commands" / "verify").read_text(encoding="utf-8")
+        self.assertIn('. "$recipe_dir/tests/extra-test.sh"', test_snippet)
+        self.assertIn('. "$RECIPE_DIR/tests/extra-verify.sh"', verify_snippet)
+
+        # v1.4.0 has them (the vite checks); v1.3.3 does not, and the shared steps must
+        # then run exactly the suite that predates the merge.
+        for name in ("extra-test.sh", "extra-verify.sh"):
+            with self.subTest(fragment=name):
+                self.assertTrue((self.PACKAGE / "1.4.0" / "tests" / name).is_file())
+                self.assertFalse((self.PACKAGE / "1.3.3" / "tests" / name).exists())
+                fragment = self.PACKAGE / "1.4.0" / "tests" / name
+                result = subprocess.run(
+                    ["bash", "-n", str(fragment)], capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_release_checks_are_not_inlined_again(self):
+        # The rendered 1.4.0 test step must call the fragment; if the vite block ever
+        # moves back into the shared snippet, this fails and the merge is undone.
+        out = self.tmp_render("1.4.0")
+        rendered = (out / "steps" / "test.sh").read_text(encoding="utf-8")
+        self.assertIn('tests/extra-test.sh', rendered)
+        self.assertNotIn("VITE_VERSION", rendered)
+        rendered_1_3_3 = (self.tmp_render("1.3.3") / "steps" / "test.sh").read_text(encoding="utf-8")
+        self.assertIn('tests/extra-test.sh', rendered_1_3_3)
+
+    def tmp_render(self, version: str) -> Path:
+        import tempfile
+
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        out = Path(directory)
+        subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "render.py"),
+                "--pkg",
+                "rolldown",
+                "--ver",
+                version,
+                "--out-dir",
+                str(out),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return out
 
 
 if __name__ == "__main__":

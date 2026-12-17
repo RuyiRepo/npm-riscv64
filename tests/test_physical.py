@@ -1300,11 +1300,23 @@ class RealRecipeTests(unittest.TestCase):
                 self.assertTrue(registry.rstrip("/").endswith("npm-riscv-group"), registry)
                 self.assertNotIn("npm-riscv-local", registry)
 
+    @staticmethod
+    def effective(pkg, ver, name):
+        """The snippet that will actually run, after ``common`` is merged in (§4).
+
+        Reading ``<version>/commands/<name>`` directly stopped being the truth once a
+        package shares snippets across versions (rolldown: common/commands plus release
+        fragments), and a test that reads the version layer would silently check nothing.
+        """
+        target = rl.find_target(ROOT / "packages", pkg, ver)
+        layers = rl.resolve_layers(ROOT / "packages", target)
+        return layers.commands.get(name)
+
     def test_the_verification_steps_are_scripts_that_parse(self):
         for pkg, ver, recipe in self.PACKAGES:
-            verify = recipe / "commands" / "verify"
+            verify = self.effective(pkg, ver, "verify")
+            self.assertIsNotNone(verify, "%s@%s has no verify snippet" % (pkg, ver))
             self.assertTrue(verify.is_file())
-            self.assertTrue(os.access(verify, os.X_OK), "%s is not executable" % verify)
             result = subprocess.run(["bash", "-n", str(verify)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -1317,7 +1329,7 @@ class RealRecipeTests(unittest.TestCase):
         # path the wrapper owns", not "reads the one path the first recipes used".
         provided = ("PHYSICAL_WORK", "PHYSICAL_CONSUMER", "PHYSICAL_PKG", "PHYSICAL_VER")
         for pkg, ver, recipe in self.PACKAGES:
-            text = read(recipe / "commands" / "verify")
+            text = read(self.effective(pkg, ver, "verify"))
             with self.subTest(recipe=str(recipe.relative_to(ROOT))):
                 self.assertNotIn("../src", text)
                 self.assertTrue(

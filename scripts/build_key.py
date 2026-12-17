@@ -112,6 +112,14 @@ def build_inputs(
             if entry.is_file():
                 parts.append(f"patches/{entry.name}\0{entry.read_text(encoding='utf-8')}")
 
+    # A shared fetch reads its pins from the release directory (fetch.env, §14 of
+    # recipe-spec.md). The rendered text cannot show them - they are data, not code - so
+    # they are hashed here: a changed digest means different bytes are fetched, which is
+    # exactly what the cache must not paper over.
+    for directory in (target.path.parent / rl.COMMON_DIR, target.path):
+        for pin in sorted(directory.glob("fetch.env")):
+            parts.append(f"fetch.env/{pin.parent.name}\0{pin.read_text(encoding='utf-8')}")
+
     # An increment the build applies is read from upstream/ and derived at render time
     # (§11.1), so its text is an input even when the recipe supplies its own patch step.
     for increment in rl.derived_increments(target, stat):

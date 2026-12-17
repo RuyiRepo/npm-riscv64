@@ -149,3 +149,11 @@ for abi in gnu musl; do
     echo "[verify] $abi binding present; execution is out of scope on this runner"
   fi
 done
+
+# Release-specific checks, same contract as the test step: the version directory may
+# carry tests/extra-verify.sh, and it is sourced so it can use physical_check and exit
+# with 14 itself. v1.4.0 adds the vite/CSS check this way; v1.3.3 has no fragment.
+if [ -f "${RECIPE_DIR:-}/tests/extra-verify.sh" ]; then
+  echo "[verify] release-specific checks ($RECIPE_DIR/tests/extra-verify.sh)"
+  . "$RECIPE_DIR/tests/extra-verify.sh"
+fi

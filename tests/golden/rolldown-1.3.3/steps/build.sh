@@ -7,6 +7,10 @@
 # as @rolldown/binding-<arch>-<abi>, and the wrapper's loader finds it there by
 # package name. Staging it inside the wrapper instead would put a riscv64 binary in
 # a package that every architecture installs.
+#
+# Shared by every version of rolldown (packages/rolldown/common, docs/recipe-spec.md §4):
+# the only per-release input is upstream's own rust-toolchain.toml, which is read from
+# the checkout rather than copied here.
 set -euo pipefail
 
 # Which C library this job builds for. napi-rs spells it "gnu" (glibc) or "musl" in both
@@ -33,7 +37,28 @@ test -d "$WRAPPER/dist" || {
   exit 1
 }
 
-echo "[build] cargo build --release -p rolldown_binding --target $TARGET"
+# Every release pins its compiler in rust-toolchain.toml, and the cross image ships one
+# default toolchain with the riscv64 target installed. Left alone, rustup installs the
+# pinned version on first use *without* that target and the build stops at the first
+# crate ("the riscv64gc-unknown-linux-gnu target may not be installed" - measured on
+# v1.4.0, which pins 1.100.1 against an image default of 1.100.0). Installing the pin
+# up front, with the target, is what makes the pin and the cross build agree. A release
+# pinned to the toolchain the image already runs (v1.3.3 pins 1.100.0) installs nothing.
+toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null || true)"
+# `|| true`: pipefail would otherwise turn "rustup is not on PATH" into an abort.
+active="$(rustup show active-toolchain 2>/dev/null | awk '{print $1}' || true)"
+active="${active%%-*}"
+if [ -n "$toolchain" ] && [ "$toolchain" != "$active" ]; then
+  echo "[build] installing the pinned toolchain $toolchain (image default: ${active:-unknown})"
+  rustup toolchain install "$toolchain" --profile minimal --target "$TARGET" --no-self-update
+fi
+if [ -n "$toolchain" ]; then
+  export RUSTUP_TOOLCHAIN="$toolchain"
+else
+  echo "[build] no channel in rust-toolchain.toml; building with the image's toolchain"
+fi
+
+echo "[build] cargo build --release -p rolldown_binding --target $TARGET (toolchain ${toolchain:-image default})"
 # Only the binding crate is built. The workspace's own JS tooling (@oxc-node/core,
 # rolldown's bundler) is not needed and could not run here anyway.
 cargo build --release -p rolldown_binding --target "$TARGET"

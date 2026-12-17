@@ -71,6 +71,10 @@ runs:
         # "verified" and "not verified" must be separate words in the report.
         PHYSICAL_VARIANTS: "{{target.physical_variants}}"
         PHYSICAL_UNVERIFIED_VARIANTS: "{{target.physical_unverified}}"
+        # Where this recipe lives on the runner, same value the build action passes into
+        # its containers: a shared snippet (packages/<pkg>/common) reads the release's
+        # own fragments from here (docs/recipe-spec.md §4).
+        RECIPE_DIR: ${{ github.workspace }}/{{recipe.dir}}
       run: |
         set -euo pipefail
         # The wrapper owns the isolated workspace, the environment gates, the hardware

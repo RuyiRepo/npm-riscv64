@@ -14,18 +14,34 @@
 #
 # It is a *baseline* fetch: it comes from the upstream registry the build is wired to
 # (RUYI_NPM_BASELINE, from mirrors.yml), never from the group. In a group this project's
-# own rolldown@1.3.3 would answer instead - a different tarball - and the only thing
-# standing between that and a silently wrong build is the digest below, so the address
-# is not a free choice.
+# own rolldown@<the version under build> would answer instead - a different tarball -
+# and the only thing standing between that and a silently wrong build is the digest
+# below, so the address is not a free choice.
+#
+# Shared by every version of rolldown (packages/rolldown/common, docs/recipe-spec.md §4):
+# the release tag follows from the version directory's name, and the one value that
+# cannot - the digest of upstream's wrapper tarball - is read from that directory's
+# fetch.env. A release without it fails here instead of fetching unpinned bytes.
 set -euo pipefail
 
 SRC_DIR="${SRC_DIR:-src}"
 TMP_DIR="${TMP_DIR:-.fetch-tmp}"
 UPSTREAM_REPO="https://github.com/rolldown/rolldown"
-UPSTREAM_REF="v1.3.3"
 BASELINE="${RUYI_NPM_BASELINE:?RUYI_NPM_BASELINE is not set; the wrapper is fetched from upstream}"
-GLUE_URL="${BASELINE%/}/rolldown/-/rolldown-1.3.3.tgz"
-GLUE_SHA512="92c07583be1eee1691cb4d8e626e25390025afab0aea1069018e51f980b7d0692fe0bd423b017a33dba60406003f15a91a8c3a56bf885edc838c7f5fabb03e66"
+
+recipe_dir="${RECIPE_DIR:?RECIPE_DIR is not set; this step reads its pins from the recipe}"
+version="$(basename "$recipe_dir")"
+pin_file="$recipe_dir/fetch.env"
+[ -f "$pin_file" ] || {
+  echo "ERROR: $pin_file is missing: the wrapper digest for $version is not pinned" >&2
+  exit 1
+}
+# shellcheck disable=SC1090
+. "$pin_file"
+GLUE_SHA512="${GLUE_SHA512:?$pin_file does not set GLUE_SHA512}"
+
+UPSTREAM_REF="v$version"
+GLUE_URL="${BASELINE%/}/rolldown/-/rolldown-$version.tgz"
 
 echo "[fetch] route upstream: $UPSTREAM_REPO@$UPSTREAM_REF"
 rm -rf "$SRC_DIR"
@@ -38,14 +54,14 @@ fi
 
 echo "[fetch] route npm: $GLUE_URL"
 mkdir -p "$TMP_DIR"
-curl -sSfL -o "$TMP_DIR/rolldown-1.3.3.tgz" "$GLUE_URL"
-echo "${GLUE_SHA512}  ${TMP_DIR}/rolldown-1.3.3.tgz" | sha512sum -c - >/dev/null
+curl -sSfL -o "$TMP_DIR/rolldown-$version.tgz" "$GLUE_URL"
+echo "${GLUE_SHA512}  ${TMP_DIR}/rolldown-$version.tgz" | sha512sum -c - >/dev/null
 
 # The wrapper goes inside the source tree so the build, artifact paths and the
 # publish directory all stay relative to one root.
 rm -rf "$SRC_DIR/out/rolldown"
 mkdir -p "$SRC_DIR/out/rolldown"
-tar xzf "$TMP_DIR/rolldown-1.3.3.tgz" -C "$SRC_DIR/out/rolldown" --strip-components=1
+tar xzf "$TMP_DIR/rolldown-$version.tgz" -C "$SRC_DIR/out/rolldown" --strip-components=1
 test -f "$SRC_DIR/out/rolldown/dist/index.mjs" || {
   echo "ERROR: the npm tarball has no dist/index.mjs" >&2
   exit 1

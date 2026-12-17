@@ -157,7 +157,7 @@ runs:
           -e RUYI_NPM_BASELINE={{mirror.npm.baseline}} \
           -e RISCV_VARIANT={{target.variant}} -e RISCV_LIBC={{target.libc}} \
           -v "$GITHUB_WORKSPACE:/w" -w /w \
-          -e SRC_DIR={{src.dir}} -e TMP_DIR=.fetch-tmp \
+          -e SRC_DIR={{src.dir}} -e RECIPE_DIR="/w/{{recipe.dir}}" -e TMP_DIR=.fetch-tmp \
           ${docker_args[@]+"${docker_args[@]}"} \
           "$image" bash "/w/{{steps.dir}}/steps/fetch.sh"
 
