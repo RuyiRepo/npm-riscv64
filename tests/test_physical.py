@@ -249,6 +249,26 @@ class PhysicalTemplateTests(unittest.TestCase):
                     bare.append("%s (line %d)" % (part, number))
         self.assertEqual(bare, [], "these locals are declared without a value: %s" % bare)
 
+    def test_a_broken_runner_node_can_be_declared_instead_of_failing_artifacts(self):
+        """The knob that makes a bad runner testable is recorded, not silent.
+
+        Measured on hardware 2026-12-17: npm died on random SIGILL/SIGSEGV in about one
+        run out of six with the JIT on, and 15/15 clean with ``NODE_OPTIONS=--jitless``;
+        nothing in an artifact can cause that. The wrapper therefore lets the runner
+        declare node options, exports them to every node/npm process of the run, and
+        records them - a green verdict must not read as a plain run.
+        """
+        outputs = render_physical(self.tmp)
+        wrapper = read(outputs["steps/physical.sh"])
+        self.assertIn('export PHYSICAL_NPM_NODE_OPTIONS="${PHYSICAL_NPM_NODE_OPTIONS:-}"', wrapper)
+        self.assertIn('export NODE_OPTIONS="$PHYSICAL_NPM_NODE_OPTIONS"', wrapper)
+        # Recorded in the report and named on the verdict line.
+        self.assertIn('physical_fact npm_node_options "$PHYSICAL_NPM_NODE_OPTIONS"', wrapper)
+        self.assertIn('node_options: env.PHYSICAL_NPM_NODE_OPTIONS || ""', wrapper)
+        self.assertIn('note=" [node options: ${PHYSICAL_NPM_NODE_OPTIONS}]"', wrapper)
+        # Default is empty: an unchanged runner behaves exactly as before.
+        self.assertIn('verdict=ok $IDENT${note}', wrapper)
+
     def test_the_verify_step_can_ask_the_wrapper_which_abi_this_runner_provides(self):
         """One detector decides both the unverified list and which ABI can run.
 

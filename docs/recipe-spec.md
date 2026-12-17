@@ -1131,6 +1131,36 @@ and the collectors it writes with, which are exported functions:
   243`) and the report carries `elf_check: elf-header(degraded)` plus a note, because
   a weaker check must not look like the same check.
 
+### 12.3c When the runner's own node is the problem
+
+Some failures are the machine's, not the artifact's, and the report has to say which.
+The wrapper classifies a signalled npm as `environment` (§12.3a) but it cannot make a
+broken runtime disappear - so a runner may declare node options for the whole
+verification:
+
+```bash
+export PHYSICAL_NPM_NODE_OPTIONS=--jitless     # in the runner's environment
+```
+
+What that does, and why it is a knob rather than a retry: the value is exported as
+`NODE_OPTIONS` before the install and verify steps run (every node and npm process
+inherits it), recorded as the fact `npm_node_options`, written into the report, and
+named on the verdict line (`verdict=ok … [node options: --jitless]`). Nothing is
+retried, so a green line still means "this artifact was installed and executed once" -
+it just does not claim the runner's JIT was involved.
+
+Measured on the reference runner (2026-12-17) while chasing random crashes in npm:
+
+| Run | With the JIT | With `--jitless` |
+| --- | --- | --- |
+| `npm pack`, 30 runs of two packages | 5 × SIGILL, 1 × SIGSEGV | 15/15 clean |
+| plain-JS stress (JSON 200× on a 23 MB document, regex, string, zlib, crypto, workers) | all clean | all clean |
+
+That shape - only a large JS program crashes, only with the JIT on, as SIGILL *and*
+SIGSEGV - says the runtime, not a package. Use the knob to keep verifying artifacts
+while the runtime is being fixed or replaced, and keep the crash evidence in the
+runner's own issue rather than in these records.
+
 ### 12.3b One runner, one runtime
 
 A hardware runner provides exactly one C library, so it can execute the ABI whose libc
