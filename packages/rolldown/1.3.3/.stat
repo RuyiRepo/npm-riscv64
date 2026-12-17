@@ -23,6 +23,10 @@
 upstream:
   repo: https://github.com/rolldown/rolldown
   ref: v1.3.3
+#
+# The steps are shared with the package's other releases (packages/rolldown/common,
+# docs/recipe-spec.md §14): this directory carries what differs - fetch.env, the digest
+# of upstream's wrapper tarball.
 
 # A large Rust workspace. Cross-compiling it on amd64 takes minutes; the same build
 # inside the riscv64 container under qemu did not finish a single crate in ten

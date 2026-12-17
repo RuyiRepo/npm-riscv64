@@ -74,7 +74,9 @@ class BaselineSnippetTests(unittest.TestCase):
         self.addCleanup(self._dir.cleanup)
 
     def test_the_rolldown_wrapper_fetch_refuses_without_the_baseline(self) -> None:
-        snippet = PACKAGES / "rolldown/1.3.3/commands/fetch"
+        # The shared fetch lives in the common layer: every version of rolldown reads it,
+        # and what differs per release is only the pin file next to its .stat.
+        snippet = PACKAGES / "rolldown/common/commands/fetch"
         self.assertTrue(snippet.is_file(), snippet)
         result = run_snippet(snippet, {}, self.work)
         self.assertNotEqual(result.returncode, 0)
@@ -85,7 +87,7 @@ class BaselineSnippetTests(unittest.TestCase):
     def test_the_rolldown_test_step_refuses_without_the_publish_registry(self) -> None:
         # The packed manifest has to name the registry the publish step writes, so an
         # unset value is a configuration error, not something to guess a default for.
-        snippet = PACKAGES / "rolldown/1.3.3/commands/test"
+        snippet = PACKAGES / "rolldown/common/commands/test"
         recipe = PACKAGES / "rolldown/1.3.3"
         result = run_snippet(snippet, {"RECIPE_DIR": str(recipe)}, self.work)
         self.assertNotEqual(result.returncode, 0)
@@ -93,10 +95,36 @@ class BaselineSnippetTests(unittest.TestCase):
 
     def test_a_baseline_fetch_keeps_a_digest_to_verify_against(self) -> None:
         # The address is not the guarantee; the digest is. A baseline fetch without one
-        # would accept whatever the registry answered, including our own republish.
-        text = (PACKAGES / "rolldown/1.3.3/commands/fetch").read_text(encoding="utf-8")
-        self.assertRegex(text, r"sha(256|512)sum")
-        self.assertRegex(text, r'GLUE_SHA512="[0-9a-f]{64,}"')
+        # would accept whatever the registry answered, including our own republish. The
+        # shared fetch checks the bytes, and each release pins them in its own fetch.env -
+        # if the pin were missing the step would have nothing to check against.
+        snippet = (PACKAGES / "rolldown/common/commands/fetch").read_text(encoding="utf-8")
+        self.assertRegex(snippet, r"sha(256|512)sum")
+        self.assertRegex(snippet, r"GLUE_SHA512")
+        for version in ("1.3.3", "1.4.0"):
+            with self.subTest(version=version):
+                pin = (PACKAGES / f"rolldown/{version}/fetch.env").read_text(encoding="utf-8")
+                self.assertRegex(pin, r"GLUE_SHA512=[0-9a-f]{128}", "expected a sha512 pin")
+
+    def test_the_shared_fetch_refuses_to_run_without_its_pins(self) -> None:
+        # A shared snippet must not fetch unpinned bytes when a release forgot its
+        # fetch.env: the fetch has to fail before the network work, not after.
+        snippet = PACKAGES / "rolldown/common/commands/fetch"
+        result = run_snippet(snippet, {"RUYI_NPM_BASELINE": "https://example.invalid"}, self.work)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("RECIPE_DIR", result.stderr)
+        self.assertNotIn("route upstream", result.stdout)
+
+        empty = self.work / "empty-recipe"
+        empty.mkdir()
+        result = run_snippet(
+            snippet,
+            {"RUYI_NPM_BASELINE": "https://example.invalid", "RECIPE_DIR": str(empty)},
+            self.work,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fetch.env", result.stderr)
+        self.assertNotIn("route upstream", result.stdout)
 
 
 class LiteralRegistryTests(unittest.TestCase):

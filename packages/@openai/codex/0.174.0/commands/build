@@ -125,7 +125,12 @@ fi
 
 # --- 2. stub out v8 -------------------------------------------------------------
 # Only code-mode-host/code-mode-runtime use v8, and this payload does not ship them,
-# but cargo still resolves the whole workspace graph before it knows that.
+# but cargo still resolves the whole workspace graph before it knows that. The patch
+# stops v8 from being *built* (its build script wants a Chromium build), not from being
+# *fetched*: measured while checking the tree on amd64, cargo still cloned the
+# openai-oss-forks fork - 3.3 GB, because that repository tracks third_party/ (2.0 GB)
+# and v8/ (1.2 GB). The lock file ends up with both entries, the git one and the path
+# stub, which is expected.
 STUB_DIR="$CRATE_DIR/v8-stub"
 mkdir -p "$STUB_DIR/src"
 cat > "$STUB_DIR/Cargo.toml" <<'TOML'

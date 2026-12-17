@@ -23,6 +23,8 @@ packages/
         package.json  README.md
       tests/                  # optional: what the test step runs, if it needs files
         riscv64-skip.txt  vitest.config.mjs  package.json
+        extra-<step>.sh       # optional: release-specific checks, see §4
+      fetch.env               # optional: KEY=VALUE pins a shared snippet sources
     common/                   # optional baseline layer, never built on its own
       commands/  patches/
 ```
@@ -271,6 +273,22 @@ For every file name, the version layer wins:
   listed patches are dropped. This is how a version turns off an inherited patch
   without copying the whole directory;
 * **dotfiles** (`.disable`, `.keep`, …) are never treated as patches.
+
+Sharing a snippet whose releases differ takes one of two shapes, both of which keep
+the snippet itself version-free (§14 has the worked example):
+
+* **the difference is a value** - a digest, a tag, an address. The version directory
+  carries it as `fetch.env` (one `KEY=VALUE` per line, no shell), and the shared
+  snippet sources it through `RECIPE_DIR` and fails if it is missing. The value stays
+  next to the `.stat` it belongs to, and adding a release does not edit the shared
+  code.
+* **the difference is a check** - an extra test, an extra hardware assertion. The
+  version directory carries it as `tests/extra-<step>.sh`, and the shared snippet
+  *sources* it when it exists (sourcing, not running as its own script: the fragment
+  uses the step's variables and its `fail` / `physical_check`). A release without the
+  fragment runs exactly the shared checks.
+
+Both rely on `RECIPE_DIR`, which is exported to every step (see §"Generated action").
 
 ## 5. Generated `fetch`
 
@@ -570,8 +588,13 @@ scalar from `.stat` flattened with dots (`upstream.repo`, `upstream.subdir`,
 The action also exports `RECIPE_DIR` (`/w/<recipe.dir>` inside the build container)
 to the steps. It is how recipe-local data reaches a step - `tests/riscv64-skip.txt`,
 `tests/vitest.config.mjs`, `templates/package.json` - so a test step never has to
-hard-code a path that only exists in this repository. Only the `test` step receives it
-today; the publish step reads what it needs on the runner.
+hard-code a path that only exists in this repository. The `fetch` and `test` steps get
+it inside their containers, and the physical action gets it as an absolute path on the
+runner; the publish step reads what it needs from the environment.
+
+Two recipe-local files are conventions of this repository rather than upstream
+artifacts, and both exist so one snippet can serve a whole package:
+`tests/extra-<step>.sh` and `fetch.env` (§4, worked example in §14).
 
 The toolchain adds its own variables, so a recipe never has to spell out where
 the steps run:
@@ -1108,6 +1131,36 @@ and the collectors it writes with, which are exported functions:
   243`) and the report carries `elf_check: elf-header(degraded)` plus a note, because
   a weaker check must not look like the same check.
 
+### 12.3c When the runner's own node is the problem
+
+Some failures are the machine's, not the artifact's, and the report has to say which.
+The wrapper classifies a signalled npm as `environment` (§12.3a) but it cannot make a
+broken runtime disappear - so a runner may declare node options for the whole
+verification:
+
+```bash
+export PHYSICAL_NPM_NODE_OPTIONS=--jitless     # in the runner's environment
+```
+
+What that does, and why it is a knob rather than a retry: the value is exported as
+`NODE_OPTIONS` before the install and verify steps run (every node and npm process
+inherits it), recorded as the fact `npm_node_options`, written into the report, and
+named on the verdict line (`verdict=ok … [node options: --jitless]`). Nothing is
+retried, so a green line still means "this artifact was installed and executed once" -
+it just does not claim the runner's JIT was involved.
+
+Measured on the reference runner (2026-12-17) while chasing random crashes in npm:
+
+| Run | With the JIT | With `--jitless` |
+| --- | --- | --- |
+| `npm pack`, 30 runs of two packages | 5 × SIGILL, 1 × SIGSEGV | 15/15 clean |
+| plain-JS stress (JSON 200× on a 23 MB document, regex, string, zlib, crypto, workers) | all clean | all clean |
+
+That shape - only a large JS program crashes, only with the JIT on, as SIGILL *and*
+SIGSEGV - says the runtime, not a package. Use the knob to keep verifying artifacts
+while the runtime is being fixed or replaced, and keep the crash evidence in the
+runner's own issue rather than in these records.
+
 ### 12.3b One runner, one runtime
 
 A hardware runner provides exactly one C library, so it can execute the ABI whose libc
@@ -1331,3 +1384,46 @@ Two drills, because one run cannot show both halves (`workflow_dispatch` →
 `scripts/mirror_drill.py` turns the choice into `--add-host <host>:127.0.0.1` for every
 container run, reading the host from `mirrors.yml`. A run without a drill passes no
 extra flags at all.
+
+## 14. Sharing one recipe across releases
+
+`packages/rolldown` is the worked example: 1.3.3 and 1.4.0 build the same Rust
+workspace, publish the same two packages, and differ in their pins and in what
+1.4.0 additionally checks (vite). Copying the steps meant every fix landing twice, so
+one copy lives in the common layer and the releases keep only their own data:
+
+```
+packages/rolldown/
+  common/commands/{fetch,build,test,verify}    # the steps, version-free
+  1.3.3/{.stat, fetch.env, upstream/, templates/, tests/}
+  1.4.0/{.stat, fetch.env, upstream/, templates/, tests/, tests/extra-test.sh,
+         tests/extra-verify.sh, tests/vite/}
+```
+
+What each mechanism carries, and why the split is where it is:
+
+| The release differs in | Where it goes | How the shared step gets it |
+| --- | --- | --- |
+| a pinned value (wrapper digest) | `fetch.env` | sources it from `RECIPE_DIR`, fails if unset |
+| a tag, an address, a filename | nowhere - derived | `version="$(basename "$RECIPE_DIR")"` |
+| an extra test | `tests/extra-test.sh` | sourced when present |
+| an extra hardware assertion | `tests/extra-verify.sh` | sourced when present |
+| a compiler pin | nowhere - it is upstream's `rust-toolchain.toml` | the shared build reads it from the checkout and makes sure that channel has this target's std, installing the pin with `--target` when rustup says the target is missing (asking for the *version* is not enough: `rustup show active-toolchain` honours the pin file, so it always answers "already selected") |
+
+Two consequences worth stating out loud, because they are the point:
+
+* **A release cannot silently lose a check.** `tests/extra-test.sh` is sourced by name;
+  if it is absent the shared step runs the shared checks, and the hardware report then
+  says what was actually asserted - it does not inherit a green from a neighbouring
+  release. `scripts/assert_coverage.py` (§7) still judges each version's tree.
+* **The pins are part of the build key.** `fetch.env` is data, so the rendered fetch
+  text does not show it; `scripts/build_key.py` hashes it (both layers) anyway, because a
+  changed digest means different bytes are fetched (§9).
+* **A shared snippet must stay version-free.** `tests/test_render.py::SharedLayerTests`
+  pins that: the four snippets resolve from `common` for both releases, no release
+  string appears in their *code* (comments may cite a measurement), every release has
+  its own digest, and the 1.4.0 render calls the fragment rather than inlining it.
+
+The alternative - one snippet per version with a diff - was rejected: the file-level
+replace rule (§4) would make every shared fix a two-file edit, and the two copies
+would drift exactly where a bug is easiest to miss.

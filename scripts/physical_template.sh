@@ -36,6 +36,13 @@ export PHYSICAL_TARBALL="${PHYSICAL_TARBALL:-}"
 export PHYSICAL_VARIANTS="${PHYSICAL_VARIANTS:-@@PHYSICAL_VARIANTS@@}"
 export PHYSICAL_UNVERIFIED_VARIANTS="${PHYSICAL_UNVERIFIED_VARIANTS:-@@PHYSICAL_UNVERIFIED@@}"
 
+# A runner whose own node is broken can say so instead of failing every artifact:
+# `PHYSICAL_NPM_NODE_OPTIONS=--jitless` runs every node and npm process of this
+# verification without the JIT, and the value is recorded as a fact so the report never
+# reads as a plain run (measured 2026-12-17: npm died on random SIGILL/SIGSEGV ~1 run in
+# 6 with the JIT on, and 15/15 clean with it off - the artifact is not what was failing).
+export PHYSICAL_NPM_NODE_OPTIONS="${PHYSICAL_NPM_NODE_OPTIONS:-}"
+
 MIN_FREE_MB="${PHYSICAL_MIN_FREE_MB:-5000}"
 STARTED_AT="$(date +%s)"
 
@@ -216,6 +223,7 @@ finish() { # exit code (default 0)
          verdict: env.PHYSICAL_VERDICT,
          source: env.PHYSICAL_SOURCE,
          registry: env.PHYSICAL_REGISTRY,
+         node_options: env.PHYSICAL_NPM_NODE_OPTIONS || "",
          expected_integrity: env.PHYSICAL_EXPECTED_INTEGRITY,
          installed_integrity: facts.installed_integrity || "",
          binding: facts.binding || "",
@@ -245,10 +253,16 @@ finish() { # exit code (default 0)
     code=1
   fi
   # A human-readable line for the log and the step summary.
+  # A green line must not hide a modified runtime: when the runner asked for node
+  # options, the verdict says so on the same line.
+  local note=""
+  if [ -n "${PHYSICAL_NPM_NODE_OPTIONS:-}" ]; then
+    note=" [node options: ${PHYSICAL_NPM_NODE_OPTIONS}]"
+  fi
   if [ -n "${PHYSICAL_UNVERIFIED_VARIANTS:-}" ] && [ "$verdict" = "ok" ]; then
-    log "verdict=ok $IDENT for ${PHYSICAL_VARIANTS:-} (not verified: ${PHYSICAL_UNVERIFIED_VARIANTS})"
+    log "verdict=ok $IDENT for ${PHYSICAL_VARIANTS:-} (not verified: ${PHYSICAL_UNVERIFIED_VARIANTS})${note}"
   elif [ "$verdict" = "ok" ]; then
-    log "verdict=ok $IDENT"
+    log "verdict=ok $IDENT${note}"
   else
     log "verdict=$verdict $IDENT (see $REPORT)"
   fi
@@ -275,6 +289,9 @@ environment_gate() {
     host_libc="musl"
   fi
   physical_fact libc "$host_libc"
+  # Exported so a verify step decides "which ABI can run here" from the same detector
+  # that produced the unverified list above, instead of re-deriving it from a file name.
+  export PHYSICAL_HOST_LIBC="$host_libc"
   local wanted="${PHYSICAL_VARIANTS:-}"
   if [ -n "$wanted" ]; then
     case " $wanted " in
@@ -418,6 +435,13 @@ main() {
   environment_gate
   physical_fact source "$PHYSICAL_SOURCE"
   physical_fact registry "$PHYSICAL_REGISTRY"
+  physical_fact npm_node_options "$PHYSICAL_NPM_NODE_OPTIONS"
+  if [ -n "$PHYSICAL_NPM_NODE_OPTIONS" ]; then
+    # Every node/npm process the steps start inherits this, including the ones inside
+    # the snippets (NODE_OPTIONS is read by node itself, so it crosses bash boundaries).
+    export NODE_OPTIONS="$PHYSICAL_NPM_NODE_OPTIONS"
+    log "node options for this run: NODE_OPTIONS=$NODE_OPTIONS (set by the runner)"
+  fi
 
 @@AUTH@@
 

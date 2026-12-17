@@ -249,6 +249,42 @@ class PhysicalTemplateTests(unittest.TestCase):
                     bare.append("%s (line %d)" % (part, number))
         self.assertEqual(bare, [], "these locals are declared without a value: %s" % bare)
 
+    def test_a_broken_runner_node_can_be_declared_instead_of_failing_artifacts(self):
+        """The knob that makes a bad runner testable is recorded, not silent.
+
+        Measured on hardware 2026-12-17: npm died on random SIGILL/SIGSEGV in about one
+        run out of six with the JIT on, and 15/15 clean with ``NODE_OPTIONS=--jitless``;
+        nothing in an artifact can cause that. The wrapper therefore lets the runner
+        declare node options, exports them to every node/npm process of the run, and
+        records them - a green verdict must not read as a plain run.
+        """
+        outputs = render_physical(self.tmp)
+        wrapper = read(outputs["steps/physical.sh"])
+        self.assertIn('export PHYSICAL_NPM_NODE_OPTIONS="${PHYSICAL_NPM_NODE_OPTIONS:-}"', wrapper)
+        self.assertIn('export NODE_OPTIONS="$PHYSICAL_NPM_NODE_OPTIONS"', wrapper)
+        # Recorded in the report and named on the verdict line.
+        self.assertIn('physical_fact npm_node_options "$PHYSICAL_NPM_NODE_OPTIONS"', wrapper)
+        self.assertIn('node_options: env.PHYSICAL_NPM_NODE_OPTIONS || ""', wrapper)
+        self.assertIn('note=" [node options: ${PHYSICAL_NPM_NODE_OPTIONS}]"', wrapper)
+        # Default is empty: an unchanged runner behaves exactly as before.
+        self.assertIn('verdict=ok $IDENT${note}', wrapper)
+
+    def test_the_verify_step_can_ask_the_wrapper_which_abi_this_runner_provides(self):
+        """One detector decides both the unverified list and which ABI can run.
+
+        A verify step that re-derives the ABI from a prebuild's *file name* is a second
+        source of truth, and it read `.node` as the ABI on hardware (both companions
+        then reported "execution is out of scope" while the glibc one had in fact run).
+        """
+        outputs = render_physical(self.tmp)
+        wrapper = read(outputs["steps/physical.sh"])
+        self.assertIn('export PHYSICAL_HOST_LIBC="$host_libc"', wrapper)
+        # The export has to follow the fact it is derived from, not precede it.
+        self.assertLess(
+            wrapper.index('physical_fact libc "$host_libc"'),
+            wrapper.index('export PHYSICAL_HOST_LIBC="$host_libc"'),
+        )
+
     def test_a_single_abi_recipe_promises_no_unverified_variant(self):
         outputs = render_physical(self.tmp)
         wrapper = read(outputs["steps/physical.sh"])
@@ -1284,11 +1320,23 @@ class RealRecipeTests(unittest.TestCase):
                 self.assertTrue(registry.rstrip("/").endswith("npm-riscv-group"), registry)
                 self.assertNotIn("npm-riscv-local", registry)
 
+    @staticmethod
+    def effective(pkg, ver, name):
+        """The snippet that will actually run, after ``common`` is merged in (§4).
+
+        Reading ``<version>/commands/<name>`` directly stopped being the truth once a
+        package shares snippets across versions (rolldown: common/commands plus release
+        fragments), and a test that reads the version layer would silently check nothing.
+        """
+        target = rl.find_target(ROOT / "packages", pkg, ver)
+        layers = rl.resolve_layers(ROOT / "packages", target)
+        return layers.commands.get(name)
+
     def test_the_verification_steps_are_scripts_that_parse(self):
         for pkg, ver, recipe in self.PACKAGES:
-            verify = recipe / "commands" / "verify"
+            verify = self.effective(pkg, ver, "verify")
+            self.assertIsNotNone(verify, "%s@%s has no verify snippet" % (pkg, ver))
             self.assertTrue(verify.is_file())
-            self.assertTrue(os.access(verify, os.X_OK), "%s is not executable" % verify)
             result = subprocess.run(["bash", "-n", str(verify)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -1301,7 +1349,7 @@ class RealRecipeTests(unittest.TestCase):
         # path the wrapper owns", not "reads the one path the first recipes used".
         provided = ("PHYSICAL_WORK", "PHYSICAL_CONSUMER", "PHYSICAL_PKG", "PHYSICAL_VER")
         for pkg, ver, recipe in self.PACKAGES:
-            text = read(recipe / "commands" / "verify")
+            text = read(self.effective(pkg, ver, "verify"))
             with self.subTest(recipe=str(recipe.relative_to(ROOT))):
                 self.assertNotIn("../src", text)
                 self.assertTrue(

@@ -143,7 +143,7 @@ runs:
           -e RUYI_NPM_BASELINE=https://registry.npmjs.org \
           -e RISCV_VARIANT=glibc -e RISCV_LIBC=glibc \
           -v "$GITHUB_WORKSPACE:/w" -w /w \
-          -e SRC_DIR=src -e TMP_DIR=.fetch-tmp \
+          -e SRC_DIR=src -e RECIPE_DIR="/w/packages/bufferutil/4.2.0" -e TMP_DIR=.fetch-tmp \
           ${docker_args[@]+"${docker_args[@]}"} \
           "$image" bash "/w/.rendered/action/steps/fetch.sh"
 

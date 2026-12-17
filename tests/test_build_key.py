@@ -154,6 +154,20 @@ class BuildKeyTests(unittest.TestCase):
             lambda: self.repo.write("packages/demo/common/commands/build", "make\n")
         )
 
+    def test_a_shared_fetch_pin_changes_the_key(self):
+        # The rendered fetch is the same text for every release of a package (the pins
+        # are data it sources), so the pin file has to be hashed on its own - otherwise
+        # a republished wrapper tarball would be served from a stale cache.
+        self.repo.write("packages/demo/1.0.0/fetch.env", "GLUE_SHA512=" + "a" * 128 + "\n")
+        before = self.key()
+        self.repo.write("packages/demo/1.0.0/fetch.env", "GLUE_SHA512=" + "b" * 128 + "\n")
+        self.assertNotEqual(before, self.key())
+
+    def test_a_fetch_pin_in_the_common_layer_counts_too(self):
+        self.assert_key_changes(
+            lambda: self.repo.write("packages/demo/common/fetch.env", "GLUE_SHA512=" + "c" * 128 + "\n")
+        )
+
     def test_patch_content_invalidates(self):
         self.repo.write("packages/demo/1.0.0/patches/0001-probe.patch", "diff --git a b\n")
         before = self.key()

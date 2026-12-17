@@ -1255,5 +1255,24 @@ rolldown 只需要交叉 gcc 做链接，不涉及该限制。
   `upstream/0002-riscv64-embedded-only.patch`（`exclusion()` 里排除），由 `commands/build`
   显式应用并断言（框架只派生带 `applies_as` 的增补）。**待重建重发两侧包**；
   细节与复验步骤见 `change-logs/codex后台服务在riscv64不可用-2026-12-16.md`。
+* **硬件复验（2026-12-17）**：addon 的 node-gyp 修复在真机生效——`bufferutil@4.2.0`、
+  `utf-8-validate@6.0.6`、`rolldown@1.3.3` 三条 `verify-physical` 判 ok（glibc，musl 未验），
+  说明重发后的字节在 node 24/riscv64 上能装载执行。`@openai/codex` 仍是 environment(code 10)：
+  `npm pack` 被 SIGILL 打断，而同一类安装命令手跑成功、CPU 也有 node 没声明的向量扩展，
+  所以"缺 CPU 特性"与大负载两个猜测都被否证，剩下的现场（循环复现、`--jitless`、dmesg sepc）
+  见 `change-logs/硬件复验-addon已执行与SIGILL仍随机-2026-12-17.md`。同一次复验还暴露出 verify
+  步把"已执行"报成"out of scope"（ABI 从文件名推导时把 `.node` 当成了 ABI），已改为由
+  `PHYSICAL_HOST_LIBC` 单一来源决定，两处都有测试钉住。
+* **rolldown 两版共用一份脚本（2026-12-17）**：1.3.3 与 1.4.0 的 `fetch/build/test/verify`
+  收进 `packages/rolldown/common/commands`，版本目录只留自己的数据（`fetch.env` 的 digest、
+  `tests/extra-*.sh` 的 vite 检查、`rust-toolchain.toml` 的 pin 由共享 build 直接读）。
+  `RECIPE_DIR` 因此也传给了 fetch 步与物理验证步，`fetch.env` 计入构建键。规则写进
+  `docs/recipe-spec.md` §4 与新增 §14，`SharedLayerTests` / `test_build_key` 钉住；记录见
+  `change-logs/rolldown配方合并与1.4.0硬件判定-2026-12-17.md`。同一次真机跑里
+  `rolldown@1.4.0` 判 environment（SIGILL 打在 `npm install <本地 tgz>`，1.3.3 同 job 为 ok）。
+  合并时把 toolchain 判断写成"pin ≠ active 才装"，但 `rustup show active-toolchain` 会读
+  `rust-toolchain.toml`、永远等于 pin，于是带 `--target` 的安装被跳过（两个 ABI 都死
+  `E0463: can't find crate for core`）；已改为"问 rustup 该工具链有没有这个 target 的 std"，
+  镜像内两个 ABI 实测通过，守卫见 `SharedLayerTests`。
 * **尚未落地 / 需用户处理**：推送与跑两段演练；musl 真机 runner（有了只需把
   `physical.variants` 改成 `[glibc, musl]`）；首次 musl 发布验收。

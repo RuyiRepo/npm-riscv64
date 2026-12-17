@@ -147,7 +147,7 @@ runs:
           -e RUYI_NPM_BASELINE=https://registry.npmjs.org \
           -e RISCV_VARIANT=glibc -e RISCV_LIBC=glibc \
           -v "$GITHUB_WORKSPACE:/w" -w /w \
-          -e SRC_DIR=src -e TMP_DIR=.fetch-tmp \
+          -e SRC_DIR=src -e RECIPE_DIR="/w/packages/rolldown/1.3.3" -e TMP_DIR=.fetch-tmp \
           ${docker_args[@]+"${docker_args[@]}"} \
           "$image" bash "/w/.rendered/action/steps/fetch.sh"
 

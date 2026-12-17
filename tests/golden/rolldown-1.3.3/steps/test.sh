@@ -171,3 +171,12 @@ fi
   --config "$recipe_dir/tests/vitest.config.mjs" \
   ${exclude[@]+"${exclude[@]}"} \
   packages/rolldown/tests/behaviors/emit-debug-data
+
+# Release-specific checks: a version directory may add a fragment here, and it is
+# *sourced* rather than run as its own script, so it sees this step's variables ($work,
+# $version, $BINDING_PKG, ...) and its `fail`. v1.4.0 adds the vite check this way; a
+# release without the fragment (v1.3.3) runs exactly the suite above.
+if [ -f "$recipe_dir/tests/extra-test.sh" ]; then
+  echo "== release-specific checks ($recipe_dir/tests/extra-test.sh)"
+  . "$recipe_dir/tests/extra-test.sh"
+fi
