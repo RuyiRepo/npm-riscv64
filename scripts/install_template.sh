@@ -27,6 +27,7 @@ TARBALL="${PHYSICAL_TARBALL:-}"
 EXPECTED="${PHYSICAL_EXPECTED_INTEGRITY:-}"
 FALLBACK="${PHYSICAL_FALLBACK:-false}"
 
+EXIT_ENVIRONMENT=10
 EXIT_REGISTRY=11
 EXIT_DIGEST=12
 EXIT_INSTALL=13
@@ -37,6 +38,21 @@ fail() {
   shift
   echo "[install] ERROR: $*" >&2
   exit "$code"
+}
+
+# A command that died on a signal is not news about the package. Measured on a runner
+# whose node/npm had just been replaced by an official build: two of five packages ended
+# with "Illegal instruction" inside npm (both the large ones, the small ones fine), which
+# is npm's own process being killed - nothing about the tarball. Reported as "the artifact
+# does not install", that sends the reader to the wrong place, so this is an environment
+# verdict (10) with the signal in the log and in the report.
+npm_crashed() { # exit status, what it was doing
+  local status="$1" doing="$2" signal
+  signal=$((status - 128))
+  physical_check npm fail "died on signal $signal while $doing"
+  fail "$EXIT_ENVIRONMENT" "npm died on signal $signal (status $status) while $doing:" \
+    "the machine's node/npm crashed, which says nothing about $PKG@$VER" \
+    "(check the node build and its CPU-feature assumptions on this runner, then rerun)"
 }
 
 mkdir -p "$WORK/pack"
@@ -75,16 +91,37 @@ tgz_integrity() {
 tgz=""
 if [ "$SOURCE" = "registry" ]; then
   log "npm pack $PKG@$VER from $REGISTRY"
-  if npm pack "$PKG@$VER" --registry "$REGISTRY" --pack-destination "$WORK/pack" \
-      --json --loglevel error >"$WORK/pack.json" 2>"$WORK/pack.err"; then
+  set +e
+  npm pack "$PKG@$VER" --registry "$REGISTRY" --pack-destination "$WORK/pack" \
+      --json --loglevel error >"$WORK/pack.json" 2>"$WORK/pack.err"
+  pack_status=$?
+  set -e
+  if [ "$pack_status" -eq 0 ]; then
     tgz="$(pack_field filename 2>/dev/null || true)"
     if [ -n "$tgz" ]; then
       [ -f "$WORK/pack/$tgz" ] || tgz=""
       physical_fact source "registry"
     fi
+  elif [ "$pack_status" -ge 128 ]; then
+    npm_crashed "$pack_status" "reading $PKG@$VER"
   else
     log "npm pack failed, stderr:"
     sed -e 's/^/  /' "$WORK/pack.err" >&2 || true
+    # npm >= 9 answers a failed pack as JSON on *stdout*, so the reason is not in the
+    # stderr above: without printing it, the step below reports "network or credential
+    # problem" for a registry answer that says exactly what went wrong (a measured
+    # run on a machine whose registry refused the request showed only a deprecation
+    # warning on stderr). Quoting the answer is cheaper than guessing at it.
+    node -e '
+      const fs = require("node:fs");
+      let doc;
+      try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(0); }
+      const err = doc && doc.error;
+      if (!err) process.exit(0);
+      const where = [err.code, err.statusCode].filter(Boolean).join(" ");
+      process.stdout.write("  registry answered" + (where ? " " + where : "") + ": " +
+        String(err.summary || err.detail || "").split("\n")[0] + "\n");
+    ' "$WORK/pack.json" >&2 || true
   fi
 fi
 
@@ -137,8 +174,15 @@ fi
 # package's own dependencies from the registry, which is what pulls
 # @rolldown/binding-linux-riscv64-gnu in for the rolldown wrapper.
 log "npm install into $CONSUMER"
-if ! ( cd "$CONSUMER" && npm install "$tgz_path" --registry "$REGISTRY" \
-        --no-audit --no-fund --loglevel error ); then
+set +e
+( cd "$CONSUMER" && npm install "$tgz_path" --registry "$REGISTRY" \
+    --no-audit --no-fund --loglevel error )
+install_status=$?
+set -e
+if [ "$install_status" -ne 0 ]; then
+  if [ "$install_status" -ge 128 ]; then
+    npm_crashed "$install_status" "installing $tgz_path"
+  fi
   fail "$EXIT_INSTALL" "npm failed to install $tgz_path"
 fi
 

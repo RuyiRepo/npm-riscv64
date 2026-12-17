@@ -109,3 +109,14 @@ upstream_increments:
       codex-cli/bin/codex.js: out/wrapper/bin/codex.js
     pr: "npm: build and publish a linux-riscv64 payload"
     pr_state: none
+  # This one changes the binary, and no published package carries the file: the patch
+  # step derives only increments that map into a package (scripts/recipe_lib.py skips
+  # the rest), so `commands/build` applies it itself, before anything is compiled. The
+  # TUI prefers a shared background server and falls back to an embedded one only while
+  # that fallback holds - on a platform whose payload cannot be a complete local package
+  # the first session works and the next launch dies in `platform_target()`
+  # ("unsupported packaged daemon platform linux/riscv64" after `/exit` or `/logout`).
+  - patch: upstream/0002-riscv64-embedded-only.patch
+    touches: [codex-rs/tui/src/daemon_startup.rs]
+    pr: "tui: keep the background server off on platforms with no packaged daemon"
+    pr_state: none

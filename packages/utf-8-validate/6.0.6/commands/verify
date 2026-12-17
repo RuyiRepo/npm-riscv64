@@ -46,7 +46,30 @@ emit('check', 'resolved', 'ok', resolved);
 
 // Requiring the resolved path loads the N-API addon on this CPU; the module exports
 // the validator itself.
-const isValidUTF8 = require(resolved);
+// Loading it is the real proof, and the loader's message is what says which layer is
+// at fault: a missing libnode.so.<n> means the artifact was linked against the build
+// image's *distribution* node, which a consumer running an official monolithic node
+// does not have; a NODE_MODULE_VERSION mismatch means this host's node ABI is not the
+// one the artifact was built for. Both read as "does not run on this hardware" without
+// this, and neither is retried away.
+let BINDING;
+try {
+  BINDING = require(resolved);
+} catch (cause) {
+  const text = String((cause && cause.message) || cause);
+  const hint = /libnode\.so/i.test(text)
+    ? 'the artifact links against the build machine\'s libnode.so; it was built with a distribution node-gyp (-lnode) and cannot load on an official node - rebuild with node-gyp from npm'
+    : /NODE_MODULE_VERSION/i.test(text)
+      ? `this host's node ABI (${process.versions.modules}) is not the one the artifact was built for`
+      : '';
+  if (hint) {
+    process.stderr.write(`[verify] ${hint}\n`);
+    emit('check', 'load', 'fail', hint);
+  }
+  throw cause;
+}
+
+const isValidUTF8 = BINDING;
 assert.strictEqual(typeof isValidUTF8, 'function', 'the addon must export isValidUTF8');
 emit('check', 'loaded', 'ok', 'isValidUTF8 is callable');
 

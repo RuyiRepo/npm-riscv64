@@ -2377,6 +2377,77 @@ class GeneratedScriptSyntaxTests(unittest.TestCase):
             )
             self.assertTrue((out / "steps/manifest.mjs").is_file())
 
+class AddonLinkageTests(unittest.TestCase):
+    """The addons must not depend on the build machine's own node library.
+
+    Measured 2026-12-16 on x86 against a distribution node (the same shape as the glibc
+    toolchain image): Debian's ``/usr/bin/node-gyp`` patches ``addon.gypi`` to pass
+    ``-lnode`` for every Linux addon, so the produced ``.node`` carries
+    ``NEEDED libnode.so.<abi>`` and cannot load on a host whose node is the official,
+    monolithic build - or on the same host after its distro node is upgraded. The same
+    sources built with node-gyp from npm carry only ``NEEDED libc.so.6`` and load under
+    both. These two recipes are the ones node-gyp builds, so both properties are pinned
+    here: build with npm's node-gyp, and refuse an artifact that still names libnode.
+    """
+
+    RECIPES = [("bufferutil", "4.2.0"), ("utf-8-validate", "6.0.6")]
+
+    def build_script(self, pkg: str, ver: str) -> str:
+        return (REPO_ROOT / "packages" / pkg / ver / "commands/build").read_text(encoding="utf-8")
+
+    def test_each_gyp_build_installs_node_gyp_from_npm(self):
+        for pkg, ver in self.RECIPES:
+            body = self.build_script(pkg, ver)
+            with self.subTest(recipe=f"{pkg}@{ver}"):
+                self.assertIn("npm install -g --prefix \"$GYP_HOME\" node-gyp", body)
+                # ...and the build uses that copy, not the image's patched one.
+                self.assertIn('"$GYP" rebuild', body)
+                self.assertNotIn("\nnode-gyp rebuild", body)
+
+    def test_each_gyp_build_refuses_a_libnode_link(self):
+        for pkg, ver in self.RECIPES:
+            body = self.build_script(pkg, ver)
+            with self.subTest(recipe=f"{pkg}@{ver}"):
+                self.assertIn("NEEDED.*libnode", body)
+                # The assertion has to be an error, not a note in the log.
+                index = body.index("NEEDED.*libnode")
+                self.assertIn("exit 1", body[index:])
+
+
+class CodexDaemonPatchTests(unittest.TestCase):
+    """The daemon exclusion has to be applied, not merely declared.
+
+    Increments whose files a published package carries are derived into the patch step;
+    this one changes a Rust source file instead, so the recipe declares it and the build
+    applies it. Both halves are pinned here, because either alone reads as "fixed" while
+    the shipped binary stays unpatched - and the failure it prevents only shows up on the
+    second launch of the TUI, on hardware.
+    """
+
+    RECIPE = REPO_ROOT / "packages" / "@openai" / "codex" / "0.174.0"
+
+    def test_the_patch_declares_only_the_tui_file(self):
+        patch = (self.RECIPE / "upstream" / "0002-riscv64-embedded-only.patch").read_text(encoding="utf-8")
+        header = patch.split("diff --git", 1)[0]
+        self.assertIn("packaged daemon", header)
+        files = [line for line in header.splitlines() if line.startswith("Upstream-Files:")]
+        self.assertEqual(len(files), 1, files)
+        self.assertIn("codex-rs/tui/src/daemon_startup.rs", files[0])
+        # The change is the exclusion arm plus the predicate it calls.
+        self.assertIn("else if !packaged_daemon_available()", patch)
+        self.assertIn("fn packaged_daemon_available() -> bool", patch)
+        self.assertIn('cfg!(target_arch = "riscv64")', patch)
+
+    def test_the_stat_declares_it_and_the_build_applies_it(self):
+        stat = (self.RECIPE / rl.STAT_FILE).read_text(encoding="utf-8")
+        self.assertIn("upstream/0002-riscv64-embedded-only.patch", stat)
+        self.assertIn("codex-rs/tui/src/daemon_startup.rs", stat)
+        build = (self.RECIPE / "commands" / "build").read_text(encoding="utf-8")
+        self.assertIn('git apply -p1 "$daemon_patch"', build)
+        # The build proves the change reached the checkout, not just that git exited 0.
+        self.assertIn('grep -q "packaged_daemon_available"', build)
+
+
 class GoldenTests(unittest.TestCase):
     """Snapshot the rendered actions so rendering drift is visible in review.
 

@@ -267,21 +267,27 @@ Building the images is a manual run of `toolchain-image.yml` (or a local
 holds a `read:packages` token can pull the images but not refresh them.
 
 ```bash
-# local builds (the riscv64 one needs qemu binfmt, or docker buildx --platform)
-docker build --platform linux/riscv64 \
+# local builds (the riscv64 one needs qemu binfmt, or docker buildx --platform).
+# The two --label arguments are not decoration: GHCR links a package to the repository named
+# in org.opencontainers.image.source, and the workflow passes them too. An image built
+# without them is a package under somebody's user namespace - anonymous pulls still work
+# while it is public, but a private one becomes unreachable to the workflow's GITHUB_TOKEN.
+LABELS=(--label "org.opencontainers.image.source=https://github.com/<owner>/npm-riscv64" \
+        --label "org.opencontainers.image.revision=$(git rev-parse HEAD)")
+docker build "${LABELS[@]}" --platform linux/riscv64 \
   -f docker/riscv64-toolchain.Dockerfile \
   -t ghcr.io/<owner>/npm-riscv64-toolchain:riscv64 .
-docker build --platform linux/riscv64 \
+docker build "${LABELS[@]}" --platform linux/riscv64 \
   -f docker/riscv64-musl.Dockerfile \
   -t ghcr.io/<owner>/npm-riscv64-toolchain:musl .
-docker build --platform linux/amd64 \
+docker build "${LABELS[@]}" --platform linux/amd64 \
   -f docker/riscv64-cross.Dockerfile \
   -t ghcr.io/<owner>/npm-riscv64-toolchain:cross .
 # the same Dockerfile, with the musl cross toolchain added. This is the one build that
 # reaches outside Debian and Rust (the toolchain comes from musl.cc); if the host is not
 # reachable from where you build, point it at a mirror of the same tarball instead of
 # editing the Dockerfile.
-docker build --platform linux/amd64 \
+docker build "${LABELS[@]}" --platform linux/amd64 \
   -f docker/riscv64-cross.Dockerfile \
   --build-arg MUSL_CROSS=1 \
   -t ghcr.io/<owner>/npm-riscv64-toolchain:cross-musl .
