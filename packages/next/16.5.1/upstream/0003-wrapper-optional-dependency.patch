@@ -1,0 +1,29 @@
+Upstream-PR: npm: list the riscv64 binding in the published wrapper manifest
+Upstream-Repo: https://github.com/vercel/next.js
+Upstream-Base-Tarball: https://registry.npmjs.org/next/-/next-16.5.1.tgz
+Upstream-Base-Integrity: sha512-xGxfPz9+YECp/Cc9ayKaIYvAJ9QvsHIcI3EI2dffX0f4XRN6JJTOGuys7zZVvQPfYCC5turaww9qfpUjrhGCHw==
+Upstream-Files: package/package.json
+
+Why: npm installs a platform binding only when the wrapper lists it in
+optionalDependencies. The published 16.5.1 manifest lists none for riscv64, and
+adding the target to the build only helps a release made after that change.
+
+What changes: two optionalDependencies rows in the published manifest, at the
+version the bindings are published with. Nothing else in the tarball is touched.
+
+How: a wrapper-shim recorded against the release tarball, because these rows are
+generated at release time and no source checkout contains them.
+
+diff --git a/package/package.json b/package/package.json
+index 3445709..d0d4dc8 100644
+--- a/package/package.json
++++ b/package/package.json
+@@ -124,6 +124,8 @@
+     "@next/swc-darwin-x64": "16.5.1",
+     "@next/swc-linux-arm64-gnu": "16.5.1",
+     "@next/swc-linux-arm64-musl": "16.5.1",
++    "@next/swc-linux-riscv64-gnu": "16.5.1",
++    "@next/swc-linux-riscv64-musl": "16.5.1",
+     "@next/swc-linux-x64-gnu": "16.5.1",
+     "@next/swc-linux-x64-musl": "16.5.1",
+     "@next/swc-win32-arm64-msvc": "16.5.1",

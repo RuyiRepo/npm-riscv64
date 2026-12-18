@@ -1,0 +1,54 @@
+#!/bin/bash
+# Two sources, the same split as the rolldown and lightningcss recipes:
+#
+#   1. the Rust workspace at an immutable tag - crates/next-napi-bindings is what gets
+#      rebuilt (it is Turbopack plus Next's SWC transforms, one .node file);
+#   2. the published npm wrapper "next" - 200 MB of compiled JavaScript (dist/, with
+#      its vendored dist/compiled/) that upstream's release pipeline produces with
+#      taskr and ncc. It is architecture independent, and the tarball is the one copy
+#      of it that is exactly what upstream shipped.
+#
+# The wrapper tarball is pinned by digest and fetched from the baseline registry
+# (RUYI_NPM_BASELINE), never from the group: in the group this project's own
+# next@16.5.1 would answer, which is a different tarball.
+#
+# Unlike rolldown's, this wrapper does need a change - its loader has to name riscv64.
+# The change is upstream/0002-loader-allow-list.patch, applied by the generated patch
+# step (.stat: applies_as), so it is recorded once and the build applies what is recorded.
+set -euo pipefail
+
+SRC_DIR="${SRC_DIR:-src}"
+TMP_DIR="${TMP_DIR:-.fetch-tmp}"
+UPSTREAM_REPO="https://github.com/vercel/next.js"
+UPSTREAM_REF="v16.5.1"
+BASELINE="${RUYI_NPM_BASELINE:?RUYI_NPM_BASELINE is not set; the wrapper is fetched from upstream}"
+GLUE_URL="${BASELINE%/}/next/-/next-16.5.1.tgz"
+GLUE_SHA512="c46c5f3f3f7e6040a9fc273d6b229a218bc027d42fb0721c237108d9d7df5f47f85d137a2494ce1aecacef3655bd03df6020b9b6eadac30f6a7e9523ae11821f"
+
+echo "[fetch] route upstream: $UPSTREAM_REPO@$UPSTREAM_REF"
+rm -rf "$SRC_DIR"
+# The repository is large (the full history is several GB); a shallow clone of the tag
+# is ~330 MB and is all the build needs.
+if ! git clone --quiet --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" "$SRC_DIR" 2>/dev/null; then
+  echo "  [fetch] shallow clone of '$UPSTREAM_REF' failed, retrying with a full clone" >&2
+  rm -rf "$SRC_DIR"
+  git clone --quiet "$UPSTREAM_REPO" "$SRC_DIR" || exit 1
+  git -C "$SRC_DIR" checkout --quiet "$UPSTREAM_REF" || exit 1
+fi
+
+echo "[fetch] route npm: $GLUE_URL"
+mkdir -p "$TMP_DIR"
+curl -sSfL -o "$TMP_DIR/next-16.5.1.tgz" "$GLUE_URL"
+echo "${GLUE_SHA512}  ${TMP_DIR}/next-16.5.1.tgz" | sha512sum -c - >/dev/null
+
+rm -rf "$SRC_DIR/out/next"
+mkdir -p "$SRC_DIR/out/next"
+tar xzf "$TMP_DIR/next-16.5.1.tgz" -C "$SRC_DIR/out/next" --strip-components=1
+for f in package.json dist/build/swc/index.js dist/esm/build/swc/index.js; do
+  test -f "$SRC_DIR/out/next/$f" || {
+    echo "ERROR: the npm tarball has no $f" >&2
+    exit 1
+  }
+done
+
+echo "[fetch] rust sources at $SRC_DIR ($(ls -A "$SRC_DIR" | wc -l) entries), js wrapper at $SRC_DIR/out/next"
