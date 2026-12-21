@@ -256,6 +256,28 @@ class StepScriptShapeTests(unittest.TestCase):
                     offenders.append(f"{path.relative_to(REPO_ROOT)}:{number}")
         self.assertEqual(offenders, [], "scripts/ is under $ROOT, not necessarily under $PWD")
 
+    def test_a_fetch_step_stages_nothing_before_it_wipes_the_tree(self) -> None:
+        """`rm -rf "$SRC_DIR"` deletes OUT_DIR too, because OUT_DIR lives inside the tree.
+
+        Measured: opencode's fetch staged its increment and then wrote the lightningcss
+        record into src/out/work, after the clone had already removed the directory -
+        FileNotFoundError: /w/src/out/work/lightningcss-lock.json.
+        """
+        offenders = []
+        staging = re.compile(r'^\s*(?:mkdir -p|cp |install |git -C|python3 \S+ .*--out )')
+        for path in recipe_commands():
+            if path.name != "fetch":
+                continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            wipe = next((i for i, line in enumerate(lines) if 'rm -rf "$SRC_DIR"' in line), None)
+            if wipe is None:
+                continue
+            for index, line in enumerate(lines[:wipe]):
+                if "$OUT_DIR" in line and staging.match(line) and not line.lstrip().startswith("#"):
+                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{index + 1}")
+                    break
+        self.assertEqual(offenders, [], "stage into $OUT_DIR after the clone, not before")
+
     def test_no_step_uses_a_tool_the_images_do_not_ship(self) -> None:
         # xxd sits in vim-common; the riscv64 image has none, so a digest check written with
         # it failed on the first real run. od is in coreutils and is everywhere.

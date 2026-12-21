@@ -44,11 +44,25 @@ git apply --verbose "$PATCH_DIR/upstream/0001-riscv64-target.patch"
 # The lockfile reshape is one shared step, not recipe-local python: URL and integrity are a
 # pair, an optionalDependency without a lock resolution is never installed, and the wrapper's
 # own dependency list has to name the platform package. See scripts/lock_patch.py.
-echo "[patch] reshaping bun.lock's lightningcss entries to the riscv64-capable republish"
-python3 "$WORKSPACE/scripts/lock_patch.py" apply \
-  --lock bun.lock --record "$OUT_DIR/work/lightningcss-lock.json" | sed 's/^/[patch] /'
-python3 "$WORKSPACE/scripts/lock_patch.py" verify \
-  --lock bun.lock --record "$OUT_DIR/work/lightningcss-lock.json" | sed 's/^/[patch] /'
+echo "[patch] reshaping bun.lock to the republished tarballs"
+shopt -s nullglob
+records=("$OUT_DIR"/work/lock-*.json)
+shopt -u nullglob
+[ "${#records[@]}" -gt 0 ] || {
+  echo "ERROR: no lockfile records in $OUT_DIR/work; the fetch step writes them, so a" >&2
+  echo "  missing one means fetch did not finish." >&2
+  exit 1
+}
+for record in "${records[@]}"; do
+  python3 "$WORKSPACE/scripts/lock_patch.py" apply --lock bun.lock --record "$record" \
+    | sed "s/^/[patch] $(basename "$record" .json): /"
+done
+# Verified after every record is applied: an integrity the record disagrees with is what
+# `bun install` reports as "Integrity check failed for tarball".
+for record in "${records[@]}"; do
+  python3 "$WORKSPACE/scripts/lock_patch.py" verify --lock bun.lock --record "$record" \
+    | sed "s/^/[patch] $(basename "$record" .json): /"
+done
 
 echo "[patch] adding the riscv64 PTY payload to packages/cli's dependencies"
 python3 - <<'PY'

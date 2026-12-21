@@ -57,6 +57,17 @@ class LockPatchError(RuntimeError):
     """A lockfile that cannot be reshaped without guessing."""
 
 
+def tarball_url(registry: str, name: str, version: str) -> str:
+    """The tarball URL npm serves for one package version.
+
+    A scoped package keeps the scope in the *path* but not in the file name:
+    ``@opencode/pty-linux-riscv64-gnu`` is served as
+    ``<registry>/@opencode/pty-linux-riscv64-gnu/-/pty-linux-riscv64-gnu-0.6.1.tgz``.
+    Spelling the full name there 404s, which is what the first recorded platform package did.
+    """
+    return f"{registry.rstrip('/')}/{name}/-/{name.split('/')[-1]}-{version}.tgz"
+
+
 def fetch_integrity(url: str) -> dict:
     """Download a tarball and describe it the way a lockfile does."""
     with urllib.request.urlopen(url, timeout=300) as response:
@@ -69,7 +80,12 @@ def fetch_integrity(url: str) -> dict:
 
 
 def build_record(registry: str, package: str, platforms: list[tuple[str, str]]) -> dict:
-    """Describe one wrapper and its platform packages, all from one registry."""
+    """Describe one republished package and, if it has any, its platform packages.
+
+    A wrapper whose payload lives inside its own tarball (bun-pty) has no platform package:
+    the record then carries one entry and the lockfile only gets its url and integrity
+    rewritten.
+    """
     registry = registry.rstrip("/")
 
     def split(spec: str) -> tuple[str, str]:
@@ -97,20 +113,28 @@ def build_record(registry: str, package: str, platforms: list[tuple[str, str]]) 
             raise LockPatchError(f"unknown libc {libc!r} (expected glibc, gnu or musl)")
         resolved.append((platform_name, NPM_LIBC[libc]))
 
-    entries = [dict(name=name, version=version, **fetch_integrity(f"{registry}/{name}/-/{name}-{version}.tgz"))]
+    entries = [dict(name=name, version=version, **fetch_integrity(tarball_url(registry, name, version)))]
     for platform_name, libc in resolved:
         entries.append(
             dict(
                 name=platform_name,
                 version=version,
                 libc=libc,
-                **fetch_integrity(f"{registry}/{platform_name}/-/{platform_name}-{version}.tgz"),
+                **fetch_integrity(tarball_url(registry, platform_name, version)),
             )
         )
     return {"package": name, "version": version, "registry": registry, "entries": entries}
 
 
 # --- the lockfile ------------------------------------------------------------------------
+
+
+def _packages_section(lines: list[str]) -> int:
+    """Index of the lockfile's top-level `"packages": {` line, or -1."""
+    for index, line in enumerate(lines):
+        if line.rstrip() == '  "packages": {':
+            return index
+    return -1
 
 
 def _entry_prefix(name: str, version: str) -> str:
@@ -188,8 +212,6 @@ def apply_record(lock_path: str, record: dict) -> list[str]:
     entries = record["entries"]
     wrapper = next(entry for entry in entries if entry["name"] == name)
     platforms = [entry for entry in entries if entry["name"] != name]
-    if not platforms:
-        raise LockPatchError("the record lists no platform packages for the wrapper")
 
     lines = open(lock_path, encoding="utf-8").read().splitlines(keepends=True)
     steps: list[str] = []
@@ -206,21 +228,27 @@ def apply_record(lock_path: str, record: dict) -> list[str]:
     if wrapper["url"] not in line or wrapper["integrity"] not in line:
         lines[index] = _replace_url_and_integrity(line, name, version, wrapper)
         steps.append(f"{name}@{version}: url + integrity -> {wrapper['url']}")
-    lines[index], changed = _add_optional_dependencies(lines[index], name, version, platforms)
+    if platforms:
+        lines[index], changed = _add_optional_dependencies(lines[index], name, version, platforms)
+    else:
+        changed = False
     if changed:
         steps.append(
             f"{name}@{version}: optionalDependencies += {', '.join(p['name'] for p in platforms)}"
         )
 
     # The platform packages need resolutions of their own, otherwise an optional dependency
-    # is declared and never installed.
-    insert_at = 0
-    for position, line in enumerate(lines):
-        if line.lstrip().startswith(f'"{name}-'):
-            insert_at = position
-            break
-    else:
-        insert_at = _find_line(lines, name, version) + 1
+    # is declared and never installed - and the resolution has to go into the lockfile's
+    # `packages` map. Inserting it next to a line that merely *looks* like a sibling put a
+    # four-element array inside a workspace's dependency map, and bun then refused the whole
+    # file ("error: Expected a string / InvalidLockfile"), silently resolving from scratch -
+    # which passed the integrity check by ignoring the lockfile altogether.
+    insert_at = _packages_section(lines) + 1
+    if insert_at == 0:
+        raise LockPatchError(
+            "the lockfile has no top-level \"packages\" map, so a platform package cannot be "
+            "resolved; bun.lock format changed?"
+        )
 
     for platform in platforms:
         if _find_line(lines, platform["name"], version) != -1:
@@ -272,6 +300,8 @@ def _record(args: argparse.Namespace) -> int:
     record = build_record(args.registry, args.package, args.platform or [])
     text = json.dumps(record, indent=2) + "\n"
     if args.out:
+        parent = os.path.dirname(os.path.abspath(args.out))
+        os.makedirs(parent, exist_ok=True)
         open(args.out, "w", encoding="utf-8").write(text)
         for entry in record["entries"]:
             print(f"recorded {entry['name']}@{record['version']}: {entry['bytes']} bytes, {entry['integrity'][:24]}...")

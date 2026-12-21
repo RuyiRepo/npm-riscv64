@@ -46,10 +46,10 @@ BUN_VERSION=1.4.5
 BUN_PACKAGE="@oven/bun-linux-riscv64"
 WRAPPER_INTEGRITY="sha512-HPPAYFtAWeoNgLDwrOwIJmfaIJz+cJ+tfbUU2Fq2Cr927E2I2nkPkIAfkMjU+zdUxK2AvGJz6P7FU5wkTAoNAg=="
 
-mkdir -p "$OUT_DIR" "$TMP_DIR"
-# The patch step gets no RECIPE_DIR: stage the increment here, where RECIPE_DIR is exported.
-mkdir -p "$OUT_DIR/work/upstream"
-cp "$RECIPE_DIR/upstream/0001-riscv64-target.patch" "$OUT_DIR/work/upstream/"
+# Nothing is staged into $OUT_DIR yet: the clone below starts with `rm -rf "$SRC_DIR"`, and
+# OUT_DIR lives inside the tree (src/out), so a file staged first is deleted again - measured
+# as FileNotFoundError: /w/src/out/work/lightningcss-lock.json when the record was written.
+mkdir -p "$TMP_DIR"
 
 echo "[fetch] source: $UPSTREAM_REPO@$REF"
 rm -rf "$SRC_DIR"
@@ -59,6 +59,11 @@ if ! git clone --quiet --depth 1 --branch "$REF" "$UPSTREAM_REPO" "$SRC_DIR" 2>/
   git clone --quiet "$UPSTREAM_REPO" "$SRC_DIR" || exit 1
   git -C "$SRC_DIR" checkout --quiet "$REF" || exit 1
 fi
+
+mkdir -p "$OUT_DIR"
+# The patch step gets no RECIPE_DIR: stage the increment here, where RECIPE_DIR is exported.
+mkdir -p "$OUT_DIR/work/upstream"
+cp "$RECIPE_DIR/upstream/0001-riscv64-target.patch" "$OUT_DIR/work/upstream/"
 
 #: The six payloads are the output of this project's own piece recipes, so a miss here is
 #: almost always an ordering problem rather than a typo: opencode is published last.
@@ -140,19 +145,40 @@ for spec in "@opencode/pty-linux-riscv64-gnu:0.6.1" \
   echo "  [fetch] $name@$version"
 done
 
-# lightningcss: opencode's workspace reaches it through vite 8 (packages/data/app). Upstream
-# pins npmjs's bytes in bun.lock and npmjs ships no riscv64 binding; this project's republish
-# does, and lists the two riscv64 platform packages as optional dependencies. Reshaping the
-# lockfile is the shared step scripts/lock_patch.py -- record here, apply+verify in
-# commands/patch -- because it is a three-part change (URL *and* integrity, the platform
-# resolutions, the wrapper's dependency list) and every part has bitten once.
-echo "[fetch] lightningcss: this project's riscv64-capable republish"
-python3 "$WORKSPACE/scripts/lock_patch.py" record \
-  --registry "$REGISTRY" \
-  --package "lightningcss@1.33.0" \
-  --platform "lightningcss-linux-riscv64-gnu@1.33.0:glibc" \
-  --platform "lightningcss-linux-riscv64-musl@1.33.0:musl" \
-  --out "$OUT_DIR/work/lightningcss-lock.json" | sed 's/^/  [fetch] /'
+# Republished packages: every one of them is served by this project's own registry, with
+# different bytes than upstream's, so upstream's bun.lock carries the wrong integrity for
+# each - measured as "Integrity check failed for tarball: @opencode/pty / @parcel/watcher /
+# bun-pty" out of `bun install`. Reshaping the lockfile is the shared step
+# scripts/lock_patch.py -- record here, apply+verify in commands/patch -- because it is a
+# three-part change (URL *and* integrity, the platform resolutions, the wrapper's dependency
+# list) and every part has bitten once.
+#
+# Recorded per package, one file each: the patch step globs them, so adding a package here
+# needs no second edit there.
+record_republish() { # <slug> <package@version> [platform@version:libc ...]
+  local slug="$1" package="$2"; shift 2
+  local args=(--registry "$REGISTRY" --package "$package" --out "$OUT_DIR/work/lock-$slug.json")
+  local platform
+  for platform in "$@"; do args+=(--platform "$platform"); done
+  echo "  [fetch] $package"
+  python3 "$WORKSPACE/scripts/lock_patch.py" record "${args[@]}" | sed 's/^/    [fetch] /'
+}
+
+echo "[fetch] lockfile records for the republished packages"
+record_republish lightningcss "lightningcss@1.33.0" \
+  "lightningcss-linux-riscv64-gnu@1.33.0:glibc" \
+  "lightningcss-linux-riscv64-musl@1.33.0:musl"
+record_republish opencode-pty "@opencode/pty@0.6.1" \
+  "@opencode/pty-linux-riscv64-gnu@0.6.1:glibc"
+record_republish parcel-watcher "@parcel/watcher@2.5.1" \
+  "@parcel/watcher-linux-riscv64-glibc@2.5.1:glibc"
+record_republish fff-bun "@ff-labs/fff-bun@0.10.5" \
+  "@ff-labs/fff-bin-linux-riscv64-gnu@0.10.5:glibc"
+record_republish iroh "@number0/iroh@1.2.0" \
+  "@number0/iroh-linux-riscv64-gnu@1.2.0:glibc"
+# bun-pty carries its cdylib inside its own tarball, so there is no platform package to
+# declare - only its url and integrity change.
+record_republish bun-pty "bun-pty@0.4.11"
 
 echo "[fetch] done:"
 du -sh "$SRC_DIR" "$OUT_DIR/bun" "$OUT_DIR/wrapper" "$OUT_DIR/payloads"
