@@ -924,7 +924,10 @@ def build_variables(
             "recipe.dir": recipe_dir,
             "src.dir": SRC_DIR,
             "steps.dir": steps_dir,
-            "has.patches": bool(layers.patches) or bool(derived),
+            # A recipe that supplies its own patch step needs the step emitted too: the
+            # template decides whether it exists at all, so without this a custom
+            # commands/patch was rendered into steps/ and never run.
+            "has.patches": bool(layers.patches) or bool(derived) or "patch" in layers.commands,
             "job.cross": cross,
             "job.toolchain": rl.toolchain_kind(stat),
             "build.platform": build_platform,

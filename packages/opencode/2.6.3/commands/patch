@@ -19,11 +19,21 @@
 #
 # The build itself is `commands/build`; this step only edits the tree.
 set -euo pipefail
-# The generated action runs commands from the recipe directory with the repository beside it.
-REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
+# The step runs with the workspace mounted at the working directory and no RECIPE_DIR
+# exported, so both the root and the staged inputs come from there.
+REPO_ROOT="${REPO_ROOT:-$(pwd)}"
 
+# Resolve the two directory inputs once, before any `cd`: the rendered step exports them
+# relative ("src", "out"), and every later `cd` into the tree would otherwise redirect the
+# artifact to src/out/... (measured: the binary landed in src/out/bin and the test step
+# reported "no binary at out/bin/rg").
+ROOT="$(pwd)"
 SRC_DIR="${SRC_DIR:-src}"
-PATCH_DIR="${PATCH_DIR:-$RECIPE_DIR}"
+OUT_DIR="${OUT_DIR:-out}"
+case "$SRC_DIR" in /*) ;; *) SRC_DIR="$ROOT/$SRC_DIR" ;; esac
+case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
+# fetch stages the increment here: this step does not get RECIPE_DIR.
+PATCH_DIR="${PATCH_DIR:-$OUT_DIR/work}"
 
 cd "$SRC_DIR"
 
@@ -35,9 +45,9 @@ git apply --verbose "$PATCH_DIR/upstream/0001-riscv64-target.patch"
 # own dependency list has to name the platform package. See scripts/lock_patch.py.
 echo "[patch] reshaping bun.lock's lightningcss entries to the riscv64-capable republish"
 python3 "$REPO_ROOT/scripts/lock_patch.py" apply \
-  --lock bun.lock --record "$OUT_DIR/lightningcss-lock.json" | sed 's/^/[patch] /'
+  --lock bun.lock --record "$OUT_DIR/work/lightningcss-lock.json" | sed 's/^/[patch] /'
 python3 "$REPO_ROOT/scripts/lock_patch.py" verify \
-  --lock bun.lock --record "$OUT_DIR/lightningcss-lock.json" | sed 's/^/[patch] /'
+  --lock bun.lock --record "$OUT_DIR/work/lightningcss-lock.json" | sed 's/^/[patch] /'
 
 echo "[patch] adding the riscv64 PTY payload to packages/cli's dependencies"
 python3 - <<'PY'

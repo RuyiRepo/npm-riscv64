@@ -12,12 +12,23 @@
 # Only the ripgrep crate is built: the workspace's other crates are not part of the
 # artifact.
 set -euo pipefail
+# Resolve the two directory inputs once, before any `cd`: the rendered step exports them
+# relative ("src", "out"), and every later `cd` into the tree would otherwise redirect the
+# artifact to src/out/... (measured: the binary landed in src/out/bin and the test step
+# reported "no binary at out/bin/rg").
+ROOT="$(pwd)"
 SRC_DIR="${SRC_DIR:-src}"
 OUT_DIR="${OUT_DIR:-out}"
+case "$SRC_DIR" in /*) ;; *) SRC_DIR="$ROOT/$SRC_DIR" ;; esac
+case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
 TARGET="riscv64gc-unknown-linux-musl"
 
 cd "$SRC_DIR"
-RUSTFLAGS="-C target-feature=+crt-static -C strip=symbols" \
+#   * -C link-arg=-lgcc - ripgrep's default allocator is jemalloc, whose build script emits
+#     `__ffsdi2` inline-asm calls; the musl cross toolchain here does not pull libgcc into
+#     that link on its own, so without this the build dies with "undefined reference to
+#     __ffsdi2" (measured in the cross-musl image, 2026-12-21).
+RUSTFLAGS="-C target-feature=+crt-static -C strip=symbols -C link-arg=-lgcc" \
   cargo build --release --target "$TARGET" -p ripgrep
 
 mkdir -p "$OUT_DIR/bin" "$OUT_DIR/ripgrep-linux-riscv64/bin"

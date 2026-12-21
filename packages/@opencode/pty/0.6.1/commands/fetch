@@ -9,11 +9,12 @@ set -euo pipefail
 SRC_DIR="${SRC_DIR:-src}"
 OUT_DIR="${OUT_DIR:-out}"
 REGISTRY="${RUYI_NPM_BASELINE:?RUYI_NPM_BASELINE is not set}"
-REF="${UPSTREAM_REF:?UPSTREAM_REF is not set}"
+REPO="${UPSTREAM_REPO:-https://github.com/anomalyco/opencode}"
+REF="${UPSTREAM_REF:-v2.6.3}"
 VERSION="$(basename "$RECIPE_DIR")"
 
 rm -rf "$SRC_DIR"
-git clone --quiet --depth 1 --branch "$REF" https://github.com/anomalyco/opencode "$SRC_DIR" || exit 1
+git clone --quiet --depth 1 --branch "$REF" "$REPO" "$SRC_DIR" || exit 1
 
 GHOSTTY_REV="$(tr -d '[:space:]' < "$SRC_DIR/packages/process-daemon/ghostty-revision")"
 echo "[fetch] ghostty $GHOSTTY_REV"
@@ -24,6 +25,11 @@ git -C "$OUT_DIR/ghostty" fetch --depth=1 https://github.com/ghostty-org/ghostty
 git -C "$OUT_DIR/ghostty" checkout --quiet --detach FETCH_HEAD
 # Highway's RVV target does not compile with Zig's clang; the patch disables it on riscv64.
 git -C "$OUT_DIR/ghostty" apply "$RECIPE_DIR/third_party-ghostty-highway.patch"
+
+# The build step gets SRC_DIR and the registries but no RECIPE_DIR, so the increment the
+# build applies is staged beside the other fetched inputs.
+mkdir -p "$OUT_DIR/work"
+cp "$RECIPE_DIR/upstream/0001-riscv64-zig-target.patch" "$OUT_DIR/work/"
 
 echo "[fetch] zig 0.16.0"
 mkdir -p "$OUT_DIR/zig"

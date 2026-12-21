@@ -1,7 +1,11 @@
 #!/bin/bash
 # Runs the built binary in the riscv64 image and searches a real file.
 set -euo pipefail
+# Resolve OUT_DIR before any `cd`: the step exports it relative ("out") and the probe below
+# runs from a temporary directory.
+ROOT="$(pwd)"
 OUT_DIR="${OUT_DIR:-out}"
+case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
 RG="$OUT_DIR/bin/rg"
 test -x "$RG" || { echo "ERROR: no binary at $RG" >&2; exit 1; }
 "$RG" --version | head -2

@@ -2,7 +2,11 @@
 # Runs the daemon in the riscv64 image: it must speak its protocol version and answer
 # --help. A PTY round trip is covered by the consumer's own tests (bun-pty recipe).
 set -euo pipefail
+# Resolve OUT_DIR before any `cd`: the step exports it relative ("out") and the probe below
+# runs from a temporary directory.
+ROOT="$(pwd)"
 OUT_DIR="${OUT_DIR:-out}"
+case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
 BIN="$OUT_DIR/platform/bin/opencode-pty"
 test -x "$BIN" || { echo "ERROR: no daemon at $BIN" >&2; exit 1; }
 "$BIN" --version

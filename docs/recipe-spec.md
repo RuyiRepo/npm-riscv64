@@ -261,6 +261,62 @@ Seven fixed names: `fetch`, `patch`, `build`, `test`, `publish`, `install`, `ver
   nothing about a loader. An artifact set with no ELF file at all cannot support the
   claim and fails.
 
+### 3.1 What a snippet's environment holds
+
+The container is given a short, fixed list. Nothing from `.stat` is exported - a snippet
+that needs `upstream.ref` writes it down (that is what `codex`, `swc`, `lightningcss` and
+`tlon-skill` do), and one that needs a registry reads the name the renderer exports.
+
+| step | directories | registries | notes |
+| --- | --- | --- | --- |
+| `fetch` | `SRC_DIR`, `RECIPE_DIR`, `TMP_DIR` | `RUYI_NPM_DEPENDENCIES` (the group), `RUYI_NPM_BASELINE` (npmjs) | the only step that gets `RECIPE_DIR`, which is how a recipe stages its own patch files for later steps |
+| `patch` | `SRC_DIR` | both | `RECIPE_DIR` is **not** set: read staged inputs from `OUT_DIR/work` |
+| `build` | `SRC_DIR` | both | `RECIPE_DIR` is not set either |
+| `test` | `SRC_DIR`, `RECIPE_DIR` | both, plus `RUYI_NPM_PUBLISH` | |
+| `publish` | — | `RUYI_NPM_PUBLISH` | runs on the runner, not in a container |
+| `install` / `verify` | `RECIPE_DIR`, `PHYSICAL_*` | — | see §12 |
+
+Every step also gets `RISCV_VARIANT` / `RISCV_LIBC`, `HOME=/w/.container-home` and
+`npm_config_*`, runs with the workspace as its working directory, and runs under whatever
+`set -u` discipline the snippet chooses. Four consequences, each measured on a real run:
+
+* **`SRC_DIR` and `OUT_DIR` are relative** (`src`, `out`). A snippet that enters the
+  source tree and then writes to `$OUT_DIR` puts the artifact in `src/out` - the build
+  "succeeds" and the test step then reports `no binary at out/bin/rg`. Resolve both to
+  absolute paths once, before any `cd`:
+
+  ```sh
+  ROOT="$(pwd)"
+  SRC_DIR="${SRC_DIR:-src}"; OUT_DIR="${OUT_DIR:-out}"
+  case "$SRC_DIR" in /*) ;; *) SRC_DIR="$ROOT/$SRC_DIR" ;; esac
+  case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
+  ```
+
+* **The images do not carry every tool.** No `xxd` (use `od -An -v -tx1`), no `bun`
+  (stage one with `scripts/riscv64_bun.sh`, which pins the digest), `node-gyp` is the
+  image's 11.1.0 (`npx node-gyp` fetches a release that crashes on node 20.19.2), and
+  `file`, `readelf`, `od`, `python3`, `git`, `curl`, `tar`, `node` are all present.
+* **Rust repositories pin their own toolchain**, so `rustup` switches away from the
+  image's 1.100.0 and the pinned one has no riscv64 std: call `rustup target add "$TARGET"`
+  rather than assuming the image's `rustup target list` applies (§11.1's rolldown lesson).
+* **A recipe-supplied `patch` step runs.** The template used to decide the step's
+  existence from `patches/` and derived increments alone, so a recipe that brought its own
+  `commands/patch` rendered the script into `steps/` and never ran it. `has.patches` now
+  also asks whether the recipe supplies one.
+
+Inputs a later step needs are staged by `fetch` into `out/work/`: it is the only step that
+receives `RECIPE_DIR`, so it is where a recipe copies its own patch files (`out/work/upstream/`)
+and where a generated record such as `lightningcss-lock.json` is written. A later step reads
+`$OUT_DIR/work/...` and needs nothing else from the recipe.
+
+A consumer recipe whose payloads are themselves published packages cannot fetch or install
+before they exist, so the publish order is part of the recipe: `packages/opencode` names the
+recipe that publishes each missing payload and stops, rather than failing inside `tar`.
+
+`tests/test_step_env.py` reads the contract out of the templates (not out of this table)
+and fails on a snippet that requires a variable the step does not export, that writes
+`$OUT_DIR` after a `cd` without resolving it, or that calls `xxd`.
+
 ## 4. Merging `common` and `patches`
 
 For every file name, the version layer wins:

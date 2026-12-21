@@ -4,7 +4,15 @@
 # This is the check that could not be faked: a PTY either forks a process and reads its
 # output or it does not, and bun:ffi (not JSCallback) is what bun-pty uses.
 set -euo pipefail
+# Resolve OUT_DIR before any `cd`: the step exports it relative ("out") and the probe below
+# runs from a temporary directory.
+ROOT="$(pwd)"
 OUT_DIR="${OUT_DIR:-out}"
+case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
+# fetch staged the riscv64 bun (scripts/riscv64_bun.sh); its ICU libraries sit beside it.
+BUN="$OUT_DIR/bun/bin/bun"
+export LD_LIBRARY_PATH="$OUT_DIR/bun/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+test -x "$BUN" || { echo "ERROR: no staged bun at $BUN" >&2; exit 1; }
 pkg="$OUT_DIR/bun-pty"
 test -f "$pkg/rust-pty/target/release/librust_pty.so" || { echo "ERROR: no cdylib in $pkg" >&2; exit 1; }
 
@@ -23,5 +31,5 @@ pty.onExit(() => {
 })
 TS
 cd "$workdir"
-bun run probe.ts
+"$BUN" run probe.ts
 echo "[test] ok"

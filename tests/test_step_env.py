@@ -1,0 +1,222 @@
+"""A recipe step script may only use variables the rendered action exports.
+
+The failure this prevents, measured on the first CI run of seven new recipes: every fetch
+step stopped at line 8 with ``UPSTREAM_REF: UPSTREAM_REF is not set``. The scripts had been
+written against ``.stat`` fields (``upstream.ref``) and a registry name (``RUYI_NPM_GROUP``)
+that the framework never passes into a container - a recipe that clones upstream hardcodes
+its ref, and the registries arrive as ``RUYI_NPM_DEPENDENCIES`` / ``RUYI_NPM_BASELINE``.
+Locally the same scripts ran fine because the surrounding shell happened to define them.
+
+So the contract is read from the templates rather than restated here: what a step exports is
+whatever its ``docker run`` block passes with ``-e``. A reference is a failure when it cannot
+survive ``set -u`` - a bare ``$VAR`` or a ``:?`` message - and passes when every use carries
+a default (``${VAR:-x}``), because that is a deliberate fallback rather than an assumption.
+"""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TEMPLATES = REPO_ROOT / ".github" / "templates"
+
+#: Which template step runs each ``commands/<name>``. The physical action (hardware) renders
+#: install + verify; the build action renders the rest.
+STEP_NAMES = {
+    "fetch": ("fetch upstream source",),
+    "patch": ("apply patches",),
+    "build": ("build",),
+    "test": ("test", "test (physical)"),
+    "publish": ("publish",),
+}
+
+#: The hardware action does not pass its environment through ``docker run``: every step runs
+#: inside scripts/physical_template.sh, which exports one set of names for all of them.
+PHYSICAL_STEPS = ("install", "verify")
+PHYSICAL_HARNESS = REPO_ROOT / "scripts" / "physical_template.sh"
+
+#: Set by the harness around a step rather than by its ``docker run`` block.
+HARNESS = {"HOME", "PATH", "GITHUB_WORKSPACE", "LD_LIBRARY_PATH", "CI", "TMPDIR", "TZ"}
+
+#: Shell internals and literals that look like environment names.
+BENIGN = {"PWD", "OLDPWD", "ORIGIN", "RANDOM", "SECONDS", "LINENO", "IFS", "BASH_SOURCE", "EPOCHSECONDS"}
+
+#: Generous on purpose: a name the file assigns itself is not the author's assumption about
+#: the framework, and a case branch (``glibc) ABI=gnu ;;``) assigns just as well as a plain
+#: line does.
+_ASSIGNED = re.compile(r"(?:^|[;)|\s])([A-Za-z_][A-Za-z0-9_]*)=", re.MULTILINE)
+#: `${NAME...}` including the operator, so a default can be told from a requirement.
+_BRACED = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}")
+_BARE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+_EXPORTED = re.compile(r"-e\s+([A-Za-z_][A-Za-z0-9_]*)=")
+_STEP = re.compile(r"^    - name: (.+)$", re.MULTILINE)
+
+
+def physical_harness_exports() -> set[str]:
+    """What a hardware step can read: the template's ``env:`` map plus the shell's exports."""
+    names: set[str] = set()
+    # The workflow exports part of it (RECIPE_DIR among them); the shell script exports the
+    # rest (PHYSICAL_CONSUMER, PHYSICAL_WORK, ...).
+    template = (TEMPLATES / "physical.template.yml").read_text(encoding="utf-8")
+    names |= set(re.findall(r"^\s+([A-Z][A-Z0-9_]*):", template, re.MULTILINE))
+    for line in PHYSICAL_HARNESS.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        role = stripped.removeprefix("export ").split("=", 1)[0]
+        if "=" in stripped and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", role.split()[0]):
+            names.add(role.split()[0])
+    return names
+
+
+def exported_by_step() -> dict[str, set[str]]:
+    """Map each template step name to the variables its container is given."""
+    found: dict[str, set[str]] = {}
+    for template in sorted(TEMPLATES.glob("*.yml")):
+        text = template.read_text(encoding="utf-8")
+        steps = list(_STEP.finditer(text))
+        for index, match in enumerate(steps):
+            end = steps[index + 1].start() if index + 1 < len(steps) else len(text)
+            body = text[match.end() : end]
+            names = set(_EXPORTED.findall(body))
+            if names:
+                found.setdefault(match.group(1).strip(), set()).update(names)
+    return found
+
+
+def safe_reference(operator: str) -> bool:
+    """A reference survives ``set -u`` when it has a value to fall back on."""
+    if operator.startswith((":?", "?")):
+        return False
+    return operator.startswith((":-", ":+", "-", "+"))
+
+
+_SINGLE_QUOTED = re.compile(r"'[^']*'")
+_ALL_CAPS = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def unsafe_references(text: str, provided: set[str]) -> list[str]:
+    """References that would stop the step under ``set -u``.
+
+    Two classes, deliberately different in strictness:
+
+    * ``${NAME:?message}`` and ``${NAME?message}`` assert the variable exists, so any case is
+      reported - that operator only ever appears on an input the author expected.
+    * a plain ``$NAME`` is reported only for all-caps names, because those are the framework
+      and configuration names; ``$abi`` or ``$f`` is a loop variable the shell defines.
+
+    Single-quoted text is skipped and an operator starting with ``.`` or ``(`` is treated as
+    another language's interpolation: ``jq -r '$JSON.name'`` and ``${JSON.stringify(x)}`` in an
+    embedded script are not shell expansions.
+    """
+    assigned = set(_ASSIGNED.findall(text))
+    scannable = _SINGLE_QUOTED.sub("''", text)
+    problems = []
+    for name, operator in _BRACED.findall(scannable):
+        if name in assigned or name in provided or name in HARNESS or name in BENIGN:
+            continue
+        if operator.startswith((".", "(")):
+            # Not shell: `${JSON.stringify(x)}` inside an embedded script.
+            continue
+        if operator.startswith((":?", "?")):
+            problems.append(f"${{{name}}}{operator[:2]}")
+        elif not safe_reference(operator) and _ALL_CAPS.match(name):
+            problems.append(f"${{{name}}}")
+    for name in _BARE.findall(scannable):
+        if name in assigned or name in provided or name in HARNESS or name in BENIGN:
+            continue
+        if _ALL_CAPS.match(name):
+            problems.append(f"${name}")
+    return problems
+
+
+def recipe_commands() -> list[Path]:
+    return sorted(
+        path
+        for path in (REPO_ROOT / "packages").rglob("commands/*")
+        if path.is_file()
+    )
+
+
+class StepEnvTests(unittest.TestCase):
+    def test_the_templates_export_something(self) -> None:
+        # A silent parse failure would make the whole gate vacuous.
+        exported = exported_by_step()
+        self.assertIn("build", exported)
+        self.assertIn("SRC_DIR", exported["build"])
+        self.assertIn("RUYI_NPM_DEPENDENCIES", exported["fetch upstream source"])
+        self.assertIn("PHYSICAL_CONSUMER", physical_harness_exports())
+
+    def test_no_step_requires_a_variable_the_framework_does_not_export(self) -> None:
+        exported = exported_by_step()
+        offences = []
+        harness = physical_harness_exports()
+        for path in recipe_commands():
+            step = path.name
+            if step in PHYSICAL_STEPS:
+                for problem in unsafe_references(path.read_text(encoding="utf-8", errors="replace"), harness):
+                    offences.append(f"{path.relative_to(REPO_ROOT)}: {problem}")
+                continue
+            names = STEP_NAMES.get(step)
+            if not names:
+                self.fail(f"{path.relative_to(REPO_ROOT)}: no template step known for commands/{step}")
+            provided: set[str] = set()
+            for name in names:
+                provided |= exported.get(name, set())
+            if not provided:
+                self.fail(f"template exports nothing for step {names}; update STEP_NAMES or the template")
+            for problem in unsafe_references(path.read_text(encoding="utf-8", errors="replace"), provided):
+                offences.append(f"{path.relative_to(REPO_ROOT)}: {problem}")
+        self.assertEqual(offences, [], "these variables are not exported to the step and have no default")
+
+    def test_the_rule_catches_the_failure_that_stopped_seven_recipes(self) -> None:
+        # The exact shape the first CI run died on.
+        text = 'set -euo pipefail\nREF="${UPSTREAM_REF:?UPSTREAM_REF is not set}"\n'
+        self.assertEqual(unsafe_references(text, set()), ["${UPSTREAM_REF}:?"])
+        # A default is a deliberate fallback, not an assumption.
+        self.assertEqual(unsafe_references('REF="${UPSTREAM_REF:-v2.6.3}"\n', set()), [])
+        self.assertEqual(unsafe_references('git clone --branch "${UPSTREAM_REF:-v1}" r\n', set()), [])
+        # A bare use under `set -u` fails just as hard.
+        self.assertEqual(unsafe_references('git apply "$RECIPE_DIR/x.patch"\n', set()), ["$RECIPE_DIR"])
+        # Provided or locally assigned names are fine.
+        self.assertEqual(unsafe_references('cd "$SRC_DIR"\n', {"SRC_DIR"}), [])
+        self.assertEqual(unsafe_references('OUT_DIR=out\nmkdir -p "$OUT_DIR"\n', set()), [])
+
+
+class StepScriptShapeTests(unittest.TestCase):
+    """Catches the other two failures the first CI replay produced.
+
+    A step is told ``SRC_DIR=src`` and ``OUT_DIR=out`` - both relative - and runs from the
+    workspace root. A script that enters the source tree and then writes to ``$OUT_DIR``
+    puts the artifact in ``src/out``: ripgrep's binary landed there and its test step then
+    reported "no binary at out/bin/rg". The fix is to resolve both paths once, before any
+    ``cd``, which is what ``PRELUDE`` recognises.
+    """
+
+    PRELUDE = 'case "$OUT_DIR" in /*)'
+
+    def test_a_step_that_cds_resolves_its_directories_first(self) -> None:
+        offenders = []
+        for path in recipe_commands():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if not re.search(r"^cd ", text, re.MULTILINE):
+                continue
+            if "$OUT_DIR" not in text:
+                continue
+            if self.PRELUDE not in text:
+                offenders.append(str(path.relative_to(REPO_ROOT)))
+        self.assertEqual(offenders, [], 'resolve SRC_DIR/OUT_DIR before `cd` (see tests/test_step_env.py)')
+
+    def test_no_step_uses_a_tool_the_images_do_not_ship(self) -> None:
+        # xxd sits in vim-common; the riscv64 image has none, so a digest check written with
+        # it failed on the first real run. od is in coreutils and is everywhere.
+        offenders = []
+        for path in recipe_commands():
+            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if re.search(r"\bxxd\b", line) and not line.lstrip().startswith("#"):
+                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{number}")
+        self.assertEqual(offenders, [], "the build images have no xxd; pipe through `od -An -v -tx1`")
+
+
+if __name__ == "__main__":
+    unittest.main()

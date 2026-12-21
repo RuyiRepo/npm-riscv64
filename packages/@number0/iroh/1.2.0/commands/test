@@ -1,7 +1,11 @@
 #!/bin/bash
 # Loads the binding in the riscv64 image under both runtimes opencode may use.
 set -euo pipefail
+# Resolve OUT_DIR before any `cd`: the step exports it relative ("out") and the probe below
+# runs from a temporary directory.
+ROOT="$(pwd)"
 OUT_DIR="${OUT_DIR:-out}"
+case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
 NODE_FILE="$OUT_DIR/platform/iroh.linux-riscv64-gnu.node"
 test -f "$NODE_FILE" || { echo "ERROR: no binding at $NODE_FILE" >&2; exit 1; }
 workdir="$(mktemp -d)"

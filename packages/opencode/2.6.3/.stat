@@ -99,6 +99,13 @@ physical:
 # build patch is the only change to upstream's sources; the manifest edits on the wrapper
 # are applied by the publish step (manifest_append + optional_dependencies above), and no
 # source file carries them.
+#
+# No `applies_as` here, unlike codex and tlon-skill: their increments edit files inside an
+# upstream *payload*, so the patch has to be rewritten onto the paths this build has. This
+# one edits the source tree opencode's own build reads, at the paths upstream keeps them, so
+# there is nothing to derive - and the same step also reshapes bun.lock, which no patch file
+# can express. commands/patch does both; the action renders that step because the recipe
+# supplies it (scripts/render.py).
 upstream_increments:
   - patch: upstream/0001-riscv64-target.patch
     touches:

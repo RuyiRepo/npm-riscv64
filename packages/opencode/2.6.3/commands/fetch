@@ -21,11 +21,15 @@ set -euo pipefail
 SRC_DIR="${SRC_DIR:-src}"
 OUT_DIR="${OUT_DIR:-out}"
 TMP_DIR="${TMP_DIR:-.fetch-tmp}"
-REGISTRY="${RUYI_NPM_GROUP:?RUYI_NPM_GROUP is not set (mirrors.yml group registry)}"
+# The rendered step exports the two registries as RUYI_NPM_DEPENDENCIES (the group, which
+# carries this project's riscv64 builds) and RUYI_NPM_BASELINE (npmjs, for upstream bytes).
+REGISTRY="${RUYI_NPM_DEPENDENCIES:?RUYI_NPM_DEPENDENCIES is not set (mirrors.yml group registry)}"
 # The generated action runs commands from the recipe directory with the repository beside it.
-REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
+# $0 is the rendered script under .rendered/, not the recipe, so the root comes from the
+# container working directory (/w), the same way the generated steps find it.
+REPO_ROOT="${REPO_ROOT:-$(pwd)}"
 UPSTREAM_REPO="${UPSTREAM_REPO:-https://github.com/anomalyco/opencode}"
-REF="${UPSTREAM_REF:?UPSTREAM_REF is not set: the recipe upstream.ref should provide it}"
+REF="${UPSTREAM_REF:-v2.6.3}"   # .stat upstream.ref; the framework does not export it
 
 # Pinned inputs. A digest here is the only thing between a build and a different tarball:
 # the group registry aggregates this project's own publishes, so a name+version can
@@ -35,6 +39,9 @@ BUN_PACKAGE="@oven/bun-linux-riscv64"
 WRAPPER_INTEGRITY="sha512-HPPAYFtAWeoNgLDwrOwIJmfaIJz+cJ+tfbUU2Fq2Cr927E2I2nkPkIAfkMjU+zdUxK2AvGJz6P7FU5wkTAoNAg=="
 
 mkdir -p "$OUT_DIR" "$TMP_DIR"
+# The patch step gets no RECIPE_DIR: stage the increment here, where RECIPE_DIR is exported.
+mkdir -p "$OUT_DIR/work/upstream"
+cp "$RECIPE_DIR/upstream/0001-riscv64-target.patch" "$OUT_DIR/work/upstream/"
 
 echo "[fetch] source: $UPSTREAM_REPO@$REF"
 rm -rf "$SRC_DIR"
@@ -45,23 +52,43 @@ if ! git clone --quiet --depth 1 --branch "$REF" "$UPSTREAM_REPO" "$SRC_DIR" 2>/
   git -C "$SRC_DIR" checkout --quiet "$REF" || exit 1
 fi
 
+#: The six payloads are the output of this project's own piece recipes, so a miss here is
+#: almost always an ordering problem rather than a typo: opencode is published last.
+recipe_of() { # <payload package> -> the recipe that publishes it
+  case "$1" in
+    @opencode/pty-*) echo "packages/@opencode/pty" ;;
+    @ff-labs/fff-bin-*) echo "packages/@ff-labs/fff-bun" ;;
+    @parcel/watcher-*) echo "packages/@parcel/watcher" ;;
+    @number0/iroh-*) echo "packages/@number0/iroh" ;;
+    ripgrep-*) echo "packages/ripgrep" ;;
+    *) echo "packages/$1" ;;
+  esac
+}
+
 fetch_package() { # <name> <version> -> prints the tarball path
   local name="$1" version="$2" base
   local file="$TMP_DIR/$(printf '%s' "$name" | tr '/@' '__')-$version.tgz"
   if [ ! -f "$file" ]; then
     # npm's own tarball URL shape: <registry>/<name>/-/<basename>-<version>.tgz
     local basename="${name##*/}"
-    curl -sSfL -o "$file" "${REGISTRY%/}/$name/-/$basename-$version.tgz"
+    local url="${REGISTRY%/}/$name/-/$basename-$version.tgz"
+    # -sSfL would echo curl's own "404" line above the message below; -sfL keeps it quiet.
+    if ! curl -sfL -o "$file" "$url"; then
+      rm -f "$file"
+      echo "ERROR: $name@$version is not in $REGISTRY" >&2
+      echo "  $url" >&2
+      echo "  This payload is built by $(recipe_of "$name") - build and publish that recipe" >&2
+      echo "  first. opencode embeds its payloads at build time, so its publish comes last." >&2
+      exit 1
+    fi
   fi
   printf '%s\n' "$file"
 }
 
 echo "[fetch] bun: $BUN_PACKAGE@$BUN_VERSION"
-BUN_TGZ="$(fetch_package "$BUN_PACKAGE" "$BUN_VERSION")"
-rm -rf "$OUT_DIR/bun"
-mkdir -p "$OUT_DIR/bun"
-tar xzf "$BUN_TGZ" -C "$OUT_DIR/bun" --strip-components=1
-test -x "$OUT_DIR/bun/bin/bun" || { echo "ERROR: $BUN_TGZ has no bin/bun" >&2; exit 1; }
+# The staging (digest check included) is shared with bun-pty and fff-bun, which need a
+# runtime only to run their test probes.
+bash "$REPO_ROOT/scripts/riscv64_bun.sh" "$OUT_DIR"
 "$OUT_DIR/bun/bin/bun" --version || {
   echo "ERROR: the riscv64 bun does not run here; this recipe builds in the riscv64 image" >&2
   exit 1
@@ -71,7 +98,8 @@ echo "[fetch] wrapper: @opencode/cli@2.6.3 (upstream tarball, digest pinned)"
 WRAPPER_TGZ="$(fetch_package "@opencode/cli" "2.6.3")"
 # SRI -> the sha512 hex that sha512sum checks. The digest is of upstream's published
 # bytes; a group that answers with this project's own republish would fail here.
-expected="$(printf '%s' "$WRAPPER_INTEGRITY" | sed 's/^sha512-//' | base64 -d | xxd -p -c 256)"
+# base64 -> hex without xxd: the riscv64 image has no xxd, and od -An -tx1 is in coreutils.
+expected="$(printf '%s' "$WRAPPER_INTEGRITY" | sed 's/^sha512-//' | base64 -d | od -An -v -tx1 | tr -d ' \n')"
 actual="$(sha512sum "$WRAPPER_TGZ" | cut -d' ' -f1)"
 if [ "$expected" != "$actual" ]; then
   echo "ERROR: @opencode/cli@2.6.3 tarball digest mismatch" >&2
@@ -116,7 +144,7 @@ python3 "$REPO_ROOT/scripts/lock_patch.py" record \
   --package "lightningcss@1.33.0" \
   --platform "lightningcss-linux-riscv64-gnu@1.33.0:glibc" \
   --platform "lightningcss-linux-riscv64-musl@1.33.0:musl" \
-  --out "$OUT_DIR/lightningcss-lock.json" | sed 's/^/  [fetch] /'
+  --out "$OUT_DIR/work/lightningcss-lock.json" | sed 's/^/  [fetch] /'
 
 echo "[fetch] done:"
 du -sh "$SRC_DIR" "$OUT_DIR/bun" "$OUT_DIR/wrapper" "$OUT_DIR/payloads"

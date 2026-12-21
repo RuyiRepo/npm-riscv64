@@ -4,6 +4,8 @@
 set -euo pipefail
 SRC_DIR="${SRC_DIR:-src}"
 rm -rf "$SRC_DIR"
-git clone --quiet --depth 1 --branch "${UPSTREAM_REF:?UPSTREAM_REF is not set}" \
-  https://github.com/BurntSushi/ripgrep "$SRC_DIR" || exit 1
+REPO="${UPSTREAM_REPO:-https://github.com/BurntSushi/ripgrep}"
+REF="${UPSTREAM_REF:-16.0.0}"
+
+git clone --quiet --depth 1 --branch "$REF" "$REPO" "$SRC_DIR" || exit 1
 echo "[fetch] ripgrep $(git -C "$SRC_DIR" describe --tags --always)"
