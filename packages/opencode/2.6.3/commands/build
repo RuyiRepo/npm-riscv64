@@ -1,0 +1,139 @@
+#!/bin/bash
+# Compiles opencode for riscv64.
+#
+# Why the compile runs here and not on amd64: `bun build --compile` embeds the runtime,
+# and bun has no cross-compiler. The riscv64 bun (our port, out/bun) is the only runtime
+# that can emit a riscv64 executable, so the whole build runs on the target - eleven
+# minutes under qemu, which is cheaper than any alternative that exists.
+#
+# The web UI is skipped (--skip-web-ui) and that is a known gap, not an oversight: the
+# bundle upstream embeds is built from packages/desktop ("Rune Web", a pwsh script), and
+# the CLI only needs it to serve the browser app. Set OPENCODE_WEB_DIR to a directory
+# that holds that bundle to include it; with it, `opencode serve` answers / with the app
+# instead of a bare 404.
+set -euo pipefail
+
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+BUN="${BUN:-$OUT_DIR/bun/bin/bun}"
+PAYLOADS="${PAYLOADS:-$OUT_DIR/payloads}"
+# No RECIPE_DIR in this step (the build environment carries SRC_DIR and the two
+# registries only), so the version is written down.
+VERSION="${RECIPE_VERSION:-2.6.3}"
+
+# The port links ICU from a lib directory beside the binary, so a run needs it on the
+# search path; the compiled binary inherits the same layout (rpath $ORIGIN/../lib).
+export LD_LIBRARY_PATH="$OUT_DIR/bun/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PATH="$(dirname "$BUN"):$PATH"
+
+test -x "$BUN" || { echo "ERROR: no riscv64 bun at $BUN (fetch should have placed it)" >&2; exit 1; }
+
+echo "[build] installing dependencies"
+cd "$SRC_DIR"
+# The registry comes from the generated .npmrc (RUYI_NPM_DEPENDENCIES), never a literal
+# here: the group is the only registry that carries the riscv64 platform packages.
+"$BUN" install --no-progress || {
+  echo "ERROR: bun install failed; see the log above. The lightningcss digest mismatch is" >&2
+  echo "  handled by commands/patch - if that step was skipped, the lockfile still points" >&2
+  echo "  at this registry's own build of it." >&2
+  exit 1
+}
+
+echo "[build] staging the platform payloads into the installed tree"
+# The installed tree is bun's isolated layout: real packages under node_modules/.bun,
+# symlinks per workspace. Each payload is copied both into the workspace that requires it
+# and into the .bun directory of its consumer, because the loaders resolve from the real
+# path of the package doing the requiring.
+stage() { # <workspace> <dest under workspace node_modules> <source dir>
+  local dest="$SRC_DIR/$1/node_modules/$2"
+  mkdir -p "$(dirname "$dest")"
+  rm -rf "$dest"
+  cp -a "$3" "$dest"
+  echo "  [build] $1/node_modules/$2"
+}
+stage packages/cli "@opencode/pty-linux-riscv64-gnu" "$PAYLOADS/@opencode/pty-linux-riscv64-gnu"
+stage packages/core "@ff-labs/fff-bin-linux-riscv64-gnu" "$PAYLOADS/@ff-labs/fff-bin-linux-riscv64-gnu"
+stage packages/core "@parcel/watcher-linux-riscv64-glibc" "$PAYLOADS/@parcel/watcher-linux-riscv64-glibc"
+stage packages/core "@number0/iroh-linux-riscv64-gnu" "$PAYLOADS/@number0/iroh-linux-riscv64-gnu"
+# The JavaScript wrappers are upstream's, republished with a riscv64 row in their platform
+# tables; they replace whatever the installer resolved so the build reads one copy.
+stage packages/core "@ff-labs/fff-bun" "$PAYLOADS/@ff-labs/fff-bun"
+
+# bun-pty's own tarball ships prebuilt cdylibs for four architectures. The bundler embeds
+# every one of them, so an untouched bun-pty puts an x64 librust_pty.so inside a riscv64
+# executable - which the build's own arch check then refuses ("must contain only riscv64
+# code"). Keeping only the riscv64 file is what makes the package publishable, and it is
+# what our republish of bun-pty contains.
+BUN_PTY="$SRC_DIR/packages/core/node_modules/bun-pty"
+if [ -d "$BUN_PTY" ]; then
+  find "$BUN_PTY/rust-pty/target/release" -maxdepth 1 -type f ! -name "librust_pty.so" -delete 2>/dev/null || true
+  rm -rf "$BUN_PTY/prebuilds" 2>/dev/null || true
+  install -m 0755 "$PAYLOADS/bun-pty/rust-pty/target/release/librust_pty.so" \
+    "$BUN_PTY/rust-pty/target/release/librust_pty.so" 2>/dev/null || true
+  rm -rf "$BUN_PTY"
+  cp -a "$PAYLOADS/bun-pty" "$BUN_PTY"
+fi
+
+# The loaders resolve their platform package from the consumer's .bun directory as well.
+for pair in "@opencode+pty@0.6.1:@opencode/pty-linux-riscv64-gnu" \
+            "@parcel+watcher@2.5.1:@parcel/watcher-linux-riscv64-glibc" \
+            "@number0+iroh@1.2.0:@number0/iroh-linux-riscv64-gnu"; do
+  consumer="${pair%%:*}"
+  package="${pair##*:}"
+  if [ -d "$SRC_DIR/node_modules/.bun/$consumer" ]; then
+    dest="$SRC_DIR/node_modules/.bun/$consumer/$package"
+    mkdir -p "$(dirname "$dest")"
+    rm -rf "$dest"
+    cp -a "$PAYLOADS/$package" "$dest"
+  fi
+done
+
+# ripgrep is read from the CLI's cache before any download is attempted.
+RG_PLATFORM="riscv64gc-unknown-linux-musl"
+RG_VERSION="16.0.0"
+RG_CACHE="$SRC_DIR/packages/cli/.cache/ripgrep/$RG_VERSION-$RG_PLATFORM"
+mkdir -p "$RG_CACHE/ripgrep-$RG_VERSION-$RG_PLATFORM"
+install -m 0755 "$PAYLOADS/ripgrep-linux-riscv64/bin/rg" \
+  "$RG_CACHE/ripgrep-$RG_VERSION-$RG_PLATFORM/rg"
+
+# The web UI is architecture independent: the same Rune bundle is embedded in every
+# platform's payload. Build it once on the x64 side (docs/web-ui-archive.md) and point
+# OPENCODE_WEB_DIR at it; without it the CLI still serves its API, just not the page.
+WEB_FLAG="--skip-web-ui"
+if [ -n "${OPENCODE_WEB_DIR:-}" ]; then
+  test -f "$OPENCODE_WEB_DIR/index.html" || {
+    echo "ERROR: OPENCODE_WEB_DIR=$OPENCODE_WEB_DIR has no index.html" >&2; exit 1; }
+  echo "[build] embedding the web UI from $OPENCODE_WEB_DIR"
+  WEB_FLAG=""
+fi
+
+echo "[build] compiling (this is the slow part: ~11 min under qemu)"
+cd packages/cli
+OPENCODE_TARGET=linux-riscv64 \
+OPENCODE_VERSION="$VERSION" \
+OPENCODE_CHANNEL=latest \
+OPENCODE_WEB_DIR="${OPENCODE_WEB_DIR:-}" \
+  "$BUN" run script/build.ts --skip-install $WEB_FLAG --outdir="$OUT_DIR/cli-linux-riscv64"
+
+cd "$SRC_DIR"
+test -x "$OUT_DIR/cli-linux-riscv64/bin/opencode" || {
+  echo "ERROR: the build produced no binary at $OUT_DIR/cli-linux-riscv64/bin/opencode" >&2
+  exit 1
+}
+
+# The ICU libraries the binary links travel beside it; the rpath is $ORIGIN/../lib.
+mkdir -p "$OUT_DIR/cli-linux-riscv64/lib"
+cp -a "$OUT_DIR/bun/lib/." "$OUT_DIR/cli-linux-riscv64/lib/"
+
+file -b "$OUT_DIR/cli-linux-riscv64/bin/opencode" | head -1
+du -sh "$OUT_DIR/cli-linux-riscv64"
+echo "[build] done"

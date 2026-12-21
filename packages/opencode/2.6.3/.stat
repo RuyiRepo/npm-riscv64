@@ -1,0 +1,117 @@
+# Metadata for opencode 2.6.3 (see docs/recipe-spec.md).
+#
+# Upstream publishes one JavaScript wrapper, "@opencode/cli", plus one payload package
+# per target ("@opencode/cli-linux-x64", "@opencode/cli-linux-arm64", ...). The wrapper
+# lists every payload as an optionalDependency, its postinstall picks the one matching
+# os.arch() and hard-links it to bin/opencode, and it stops with "OpenCode does not
+# provide a binary for linux-riscv64" when none matches. So this recipe follows
+# upstream's own layout: one more payload under that naming scheme, and the wrapper
+# republished with it listed.
+#
+# Scope: the headless commands (serve, run, acp). The TUI is *not* shipped, and the
+# reason is measured, not a preference: the ripv64 bun runtime is a JIT-less port (JSC
+# LLInt/IPInt), and @opentui/core installs a native callback on load
+# (`new JSCallback`), which the interpreter-only JSC refuses with "bun:ffi requires the
+# JIT". opencode's TUI imports @opentui/core, so on riscv64 it cannot start at all;
+# `serve`, `run` and `acp` do not import it (only "@opencode/tui/mini/tool", which is
+# plain TypeScript). The library itself cross-builds fine - that work is kept in
+# .dsh/opencode-riscv64-s1/ for the day a JIT-capable runtime exists.
+upstream:
+  repo: https://github.com/anomalyco/opencode
+  ref: v2.6.3
+
+# The build runs inside the riscv64 image: "bun build --compile" cannot cross-compile
+# from amd64, and the only riscv64 bun that exists is our own port (packages/bun). The
+# whole compile takes eleven minutes under qemu, so a native recipe is the cheap path
+# here; the Rust payloads opencode embeds are NOT built by this recipe - they are
+# published by their own recipes and installed from the registry (see `requires` below).
+toolchain: native
+
+# One ABI. The riscv64 userspaces on this registry are glibc; a musl payload would need
+# a musl bun port, which does not exist.
+variants: [glibc]
+artifacts:
+  glibc: out/cli-linux-riscv64/**
+
+npm_publish:
+  # -- the riscv64 payload ------------------------------------------------------------
+  # Upstream's build writes this package's manifest itself; the template mirrors it field
+  # for field and adds the "lib" entry, because the binary links the ICU libraries that
+  # ship beside it (rpath $ORIGIN/../lib) and a package holding only bin/opencode would
+  # abort with "libicuuc.so.74: cannot open shared object file".
+  - role: binary
+    name: "@opencode/cli-linux-riscv64"
+    version: 2.6.3
+    dir: out/cli-linux-riscv64
+    os: linux
+    cpu: riscv64
+    libc: glibc
+    main: bin/opencode
+    engines:
+      node: ">=20"
+    manifest_shape: template
+    manifest_template: templates/platform-package.json
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+  # -- the wrapper --------------------------------------------------------------------
+  # Upstream's own tarball, kept field for field, plus the two manifest edits a riscv64
+  # consumer needs:
+  #   * cpu gains riscv64. Upstream's manifest says cpu: [arm64, x64], so npm refuses the
+  #     package on riscv64 with EBADPLATFORM before it ever looks at the optional
+  #     dependencies - measured on the K3. manifest_append is the additive half of that
+  #     fix (upstream's own two CPUs survive).
+  #   * optionalDependencies gains the payload above. Upstream's postinstall resolves the
+  #     payload by name suffix "-<platform>-<arch>", so no launcher change is needed:
+  #     os.arch() on riscv64 is "riscv64" and the lookup finds our package.
+  # The version stays 2.6.3, so `npm i @opencode/cli` resolves to this repository's build.
+  - role: main
+    name: "@opencode/cli"
+    version: 2.6.3
+    dir: out/wrapper
+    engines:
+      node: ">=20"
+    # The wrapper tree comes from upstream's own tarball, unpacked by the fetch step (the
+    # same shape rolldown uses): the published JavaScript is byte-for-byte upstream's, and
+    # the publish step only merges the manifest fields below. A `kind: upstream-tarball`
+    # base would demand an overlay file, and this recipe adds no file - the two edits are
+    # manifest fields.
+    manifest_shape: upstream
+    manifest_append:
+      cpu: [riscv64]
+    optional_dependencies:
+      - "@opencode/cli-linux-riscv64"
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+# Hardware verification (D41): a riscv64 glibc machine installs "@opencode/cli" from the
+# group registry and runs the three headless surfaces. The publish registry needs a
+# credential and the read side does not, so they are named separately.
+physical:
+  registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-group
+  auth: none
+  source: registry
+  variants: [glibc]
+
+# What publishing this recipe changes compared with upstream's 2.6.3 (spec §11). The
+# build patch is the only change to upstream's sources; the manifest edits on the wrapper
+# are applied by the publish step (manifest_append + optional_dependencies above), and no
+# source file carries them.
+#
+# No `applies_as` here, unlike codex and tlon-skill: their increments edit files inside an
+# upstream *payload*, so the patch has to be rewritten onto the paths this build has. This
+# one edits the source tree opencode's own build reads, at the paths upstream keeps them, so
+# there is nothing to derive - and the same step also reshapes bun.lock, which no patch file
+# can express. commands/patch does both; the action renders that step because the recipe
+# supplies it (scripts/render.py).
+upstream_increments:
+  - patch: upstream/0001-riscv64-target.patch
+    touches:
+      - packages/cli/script/build.ts
+      - packages/cli/script/opencode-pty.ts
+      - packages/core/src/ripgrep/release.ts
+      - script/native-arch.ts
+    pr: build and publish a linux-riscv64 binary
+    pr_state: none

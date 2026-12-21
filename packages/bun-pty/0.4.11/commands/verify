@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Proves the published bun-pty loads on real riscv64 hardware and can open a PTY.
+set -euo pipefail
+consumer="${PHYSICAL_CONSUMER:?physical.sh sets PHYSICAL_CONSUMER}"
+pkg_dir="$consumer/node_modules/bun-pty"
+[ -d "$pkg_dir" ] || { echo "ERROR: bun-pty is not installed" >&2; exit 13; }
+physical_fact version "$(node -p 'require(process.argv[1] + "/package.json").version' "$pkg_dir")"
+physical_check library present "$pkg_dir/rust-pty/target/release/librust_pty.so"
+cat > "$consumer/pty-probe.ts" <<'TS'
+import { spawn } from "bun-pty"
+const pty = spawn("echo", ["PTY_ALIVE_FROM_RISCV64"], { name: "xterm", cols: 80, rows: 24 })
+let out = ""
+pty.onData((d) => { out += d })
+pty.onExit(() => {
+  const ok = out.includes("PTY_ALIVE_FROM_RISCV64")
+  console.log(ok ? "PTY_OK" : "PTY_FAILED")
+  process.exit(ok ? 0 : 1)
+})
+TS
+if (cd "$consumer" && bun run pty-probe.ts > /dev/null 2>&1); then
+  physical_check pty ok
+else
+  physical_check pty fail "the PTY round trip failed"
+fi

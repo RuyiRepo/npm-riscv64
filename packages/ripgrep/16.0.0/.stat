@@ -1,0 +1,49 @@
+# Metadata for ripgrep 16.0.0 (see docs/recipe-spec.md).
+#
+# Why this repository publishes ripgrep at all: opencode embeds a ripgrep binary in its
+# own executable (packages/core/src/ripgrep), and the build downloads the release asset
+# for the target from GitHub. Upstream publishes no riscv64 asset, so a riscv64 opencode
+# build has nothing to embed. This recipe builds the same 16.0.0 source for riscv64 and
+# publishes it under a name opencode's build can be pointed at.
+#
+# The package is not a republish of anything upstream ships: there is no upstream riscv64
+# tarball. The name says what the payload is (the musl triple in ripgrep's own asset
+# naming), and the binary is static, so it runs on glibc and musl hosts alike - which is
+# why `covers` has both while only one artifact is built.
+upstream:
+  repo: https://github.com/BurntSushi/ripgrep
+  ref: 16.0.0
+
+# Cross-compiled on amd64: the musl riscv64 toolchain lives in the cross image, and a
+# 14-second build does not justify a native runner.
+toolchain: cross
+variants: [musl]
+# Static musl: one artifact, both userspaces. scripts/assert_coverage.py reads the ELF and
+# refuses the second label for a dynamically linked binary, so this claim is checked.
+covers: [glibc, musl]
+artifacts:
+  musl: out/bin/rg
+
+npm_publish:
+  # `main`: there is no wrapper package here - this single package *is* what a consumer
+  # installs. `binary` is reserved for a payload a wrapper points at.
+  - role: main
+    name: ripgrep-linux-riscv64
+    version: 16.0.0
+    dir: out/ripgrep-linux-riscv64
+    os: linux
+    cpu: riscv64
+    # No `libc`: the binary is static, and a libc field would make npm refuse to install
+    # it on the other ABI - the exact thing `covers` promises.
+    main: bin/rg
+    manifest_shape: template
+    manifest_template: templates/package.json
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+physical:
+  registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-group
+  auth: none
+  source: registry
+  variants: [glibc]

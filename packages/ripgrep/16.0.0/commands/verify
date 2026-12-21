@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Proves the published ripgrep runs on real riscv64 hardware, from a consumer install.
+set -euo pipefail
+consumer="${PHYSICAL_CONSUMER:?physical.sh sets PHYSICAL_CONSUMER}"
+pkg_dir="$consumer/node_modules/ripgrep-linux-riscv64"
+[ -d "$pkg_dir" ] || { echo "ERROR: ripgrep-linux-riscv64 is not installed" >&2; exit 13; }
+rg="$pkg_dir/bin/rg"
+physical_check binary present "$rg"
+physical_fact version "$("$rg" --version | head -1)"
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+printf 'alpha\nriscv64\n' > "$workdir/sample.txt"
+if "$rg" -n riscv64 "$workdir/sample.txt" | grep -q riscv64; then
+  physical_check search ok
+else
+  physical_check search fail "ripgrep did not find the match"
+fi

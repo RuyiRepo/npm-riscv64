@@ -1,0 +1,58 @@
+# Metadata for @number0/iroh 1.2.0 (see docs/recipe-spec.md).
+#
+# opencode's "machine"/"pair" features use iroh (QUIC-based device pairing). The package
+# is a napi-rs wrapper: JSON glue in the main tarball plus one platform package per
+# target ("@number0/iroh-linux-x64-gnu", ...), and the main tarball has no os/cpu
+# restriction - it simply lists the platform packages as optionalDependencies and lets
+# npm pick. On riscv64 none matches, so opencode reports the binding as unavailable
+# (machine.ts imports it through a build-time shim) and pairing is dead.
+#
+# Upstream builds those packages with `napi build --platform` in the iroh-ffi repository
+# (the npm artifact is built from iroh-js/); this recipe does the same for riscv64 and
+# republishes the main package with one more optional dependency. No source change and no
+# JS change: the loader resolves "@number0/iroh-<platform>-<arch>-<libc>" by name.
+upstream:
+  repo: https://github.com/n0-computer/iroh-ffi
+  ref: v1.2.0
+
+# iroh's dependency tree (quinn, tokio, rustls) is large; the riscv64 gnu cross toolchain
+# in the cross image builds it in about three minutes, which is the difference between a
+# coffee and an afternoon under qemu.
+toolchain: cross
+variants: [glibc]
+artifacts:
+  glibc: out/platform/**
+
+npm_publish:
+  # The riscv64 payload, laid out exactly as napi's per-platform packages are.
+  - role: binding
+    name: "@number0/iroh-linux-riscv64-gnu"
+    version: 1.2.0
+    dir: out/platform
+    os: linux
+    cpu: riscv64
+    libc: glibc
+    main: iroh.linux-riscv64-gnu.node
+    manifest_shape: template
+    manifest_template: templates/platform-package.json
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+  # Upstream's main package, one optional dependency richer.
+  - role: main
+    name: "@number0/iroh"
+    version: 1.2.0
+    dir: out/iroh
+    manifest_shape: upstream
+    optional_dependencies:
+      - "@number0/iroh-linux-riscv64-gnu"
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+physical:
+  registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-group
+  auth: none
+  source: registry
+  variants: [glibc]

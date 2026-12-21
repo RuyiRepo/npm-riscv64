@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Proves the published @opencode/pty resolves its riscv64 payload and runs it.
+set -euo pipefail
+consumer="${PHYSICAL_CONSUMER:?physical.sh sets PHYSICAL_CONSUMER}"
+payload="$consumer/node_modules/@opencode/pty-linux-riscv64-gnu"
+[ -d "$payload" ] || { physical_check payload fail "@opencode/pty-linux-riscv64-gnu did not install"; exit 14; }
+physical_fact payload "$payload"
+physical_check binary present "$payload/bin/opencode-pty"
+physical_fact version "$("$payload/bin/opencode-pty" --version)"

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Proves the published fff wrapper installs on riscv64 (its cpu restriction had to be
+# extended for that) and finds its payload.
+set -euo pipefail
+consumer="${PHYSICAL_CONSUMER:?physical.sh sets PHYSICAL_CONSUMER}"
+wrapper="$consumer/node_modules/@ff-labs/fff-bun"
+[ -d "$wrapper" ] || { physical_check wrapper fail "@ff-labs/fff-bun did not install"; exit 13; }
+physical_fact wrapper_version "$(node -p 'require(process.argv[1] + "/package.json").version' "$wrapper")"
+physical_fact wrapper_cpu "$(node -p 'JSON.stringify(require(process.argv[1] + "/package.json").cpu || null)' "$wrapper")"
+payload="$consumer/node_modules/@ff-labs/fff-bin-linux-riscv64-gnu"
+physical_check payload present "$payload/libfff_c.so"

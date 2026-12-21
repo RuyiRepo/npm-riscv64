@@ -1,0 +1,53 @@
+# Metadata for @parcel/watcher 2.5.1 (see docs/recipe-spec.md).
+#
+# opencode watches the workspace through @parcel/watcher. The package is a node addon
+# with one platform package per target ("@parcel/watcher-linux-x64-glibc", ...), picked
+# at require time from process.platform/arch and the detected libc; on riscv64 nothing
+# matches and the module throws "No native build was found".
+#
+# Nothing needs patching: the loader builds the platform package name from the same
+# triple npm uses, so publishing "@parcel/watcher-linux-riscv64-glibc" and listing it in
+# the main package's optionalDependencies is the whole port. The addon is ordinary C++
+# built by node-gyp, and the riscv64 image has the toolchain it wants.
+upstream:
+  repo: https://github.com/parcel-bundler/watcher
+  ref: v2.5.1
+
+# Native build: node-gyp runs inside the riscv64 image on the target (no cross-compile
+# story exists for it), five minutes under qemu - measured in S2.
+toolchain: native
+variants: [glibc]
+artifacts:
+  glibc: out/platform/**
+
+npm_publish:
+  - role: binding
+    name: "@parcel/watcher-linux-riscv64-glibc"
+    version: 2.5.1
+    dir: out/platform
+    os: linux
+    cpu: riscv64
+    libc: glibc
+    main: watcher.node
+    manifest_shape: template
+    manifest_template: templates/platform-package.json
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+  - role: main
+    name: "@parcel/watcher"
+    version: 2.5.1
+    dir: out/watcher
+    manifest_shape: upstream
+    optional_dependencies:
+      - "@parcel/watcher-linux-riscv64-glibc"
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+physical:
+  registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-group
+  auth: none
+  source: registry
+  variants: [glibc]

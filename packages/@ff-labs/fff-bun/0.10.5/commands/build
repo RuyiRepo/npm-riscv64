@@ -1,0 +1,88 @@
+#!/bin/bash
+# Builds libfff_c.so for riscv64 and teaches the published wrapper about it.
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+TARGET="riscv64gc-unknown-linux-gnu"
+
+cd "$SRC_DIR"
+# The repositories pin their own toolchain (fff: "stable", opencode: 1.90.0), so rustup
+# switches away from the image's 1.100.0 - and the pinned toolchain has no riscv64 std.
+# Ask rustup for it instead of assuming the image's list applies (same lesson as the rolldown
+# recipe, which failed with E0463 for the same reason).
+rustup target add "$TARGET"
+cargo build --release -p fff-c --target "$TARGET"
+cd - > /dev/null
+
+mkdir -p "$OUT_DIR/platform"
+install -m 0755 "$SRC_DIR/target/$TARGET/release/libfff_c.so" "$OUT_DIR/platform/libfff_c.so"
+file -b "$OUT_DIR/platform/libfff_c.so" | grep -q "RISC-V" || {
+  echo "ERROR: libfff_c.so is not a RISC-V object" >&2; exit 1; }
+# The FFI surface opencode calls must be there; a library that lost its exports would
+# load and then fail on the first call.
+# Names taken from `nm -D --defined-only` of a real build: the JS wrapper calls
+# create_instance2 and reads search results through the fff_*_result accessors.
+for symbol in fff_create_instance2 fff_health_check fff_free_search_result fff_destroy; do
+  nm -D --defined-only "$OUT_DIR/platform/libfff_c.so" | grep -q " $symbol$" || {
+    echo "ERROR: libfff_c.so does not export $symbol" >&2; exit 1; }
+done
+
+# The wrapper's triple table and architecture normaliser are what make it find this
+# payload. Both edits are made here (not by a patch file) because the files they change only
+# exist in the published tarball - and there are two of them: package.json's exports map the
+# "bun" condition to src/index.ts, so a bun consumer loads the TypeScript sources while node
+# loads dist/index.js. Editing only dist/ passed the build and failed the test with
+# "Unsupported architecture: riscv64" from src/platform.ts.
+python3 - "$OUT_DIR/fff-bun" <<'PY'
+import io, os, sys
+
+root = sys.argv[1]
+targets = [os.path.join(root, "dist/index.js"), os.path.join(root, "src/platform.ts")]
+targets = [path for path in targets if os.path.isfile(path)]
+if not targets:
+    raise SystemExit("[build] neither dist/index.js nor src/platform.ts exists")
+
+TRIPLE_ANCHORS = (
+    '  "aarch64-linux-android": "@ff-labs/fff-bin-android-arm64",\n',
+    '  "aarch64-pc-windows-msvc": "@ff-labs/fff-bin-win32-arm64",\n',
+)
+TRIPLE_ROW = '  "riscv64-unknown-linux-gnu": "@ff-labs/fff-bin-linux-riscv64-gnu",\n'
+ARCH_ANCHOR = '    case "arm64":\n      return "aarch64";\n'
+ARCH_ROW = '    case "riscv64":\n      return "riscv64";\n'
+
+for path in targets:
+    src = io.open(path, encoding="utf-8").read()
+    changed = []
+    if '"riscv64-unknown-linux-gnu"' not in src:
+        for anchor in TRIPLE_ANCHORS:
+            if anchor in src:
+                src = src.replace(anchor, anchor + TRIPLE_ROW, 1)
+                changed.append("triple table")
+                break
+        else:
+            raise SystemExit(f"[build] cannot find the triple table in {path}")
+    if 'case "riscv64":' not in src:
+        if ARCH_ANCHOR not in src:
+            raise SystemExit(f"[build] cannot find normalizeArch in {path}")
+        src = src.replace(ARCH_ANCHOR, ARCH_ANCHOR + ARCH_ROW, 1)
+        changed.append("normalizeArch")
+    io.open(path, "w", encoding="utf-8").write(src)
+    print(f"[build] {os.path.relpath(path, root)} edited:", ", ".join(changed) or "already patched")
+PY
+
+for edited in "$OUT_DIR/fff-bun/dist/index.js" "$OUT_DIR/fff-bun/src/platform.ts"; do
+  [ -f "$edited" ] || continue
+  grep -q "riscv64-unknown-linux-gnu" "$edited" || {
+    echo "ERROR: $edited has no riscv64 row after the edit" >&2; exit 1; }
+done
+
+du -h "$OUT_DIR/platform/libfff_c.so"

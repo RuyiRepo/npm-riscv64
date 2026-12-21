@@ -1,0 +1,49 @@
+# Metadata for bun-pty 0.4.11 (see docs/recipe-spec.md).
+#
+# bun-pty is the PTY library opencode's core uses (packages/core depends on it and loads
+# librust_pty through bun:ffi). Its npm tarball carries one prebuilt cdylib per platform
+# - darwin x64/arm64, linux x64/arm64, linux x64 musl, plus the Windows DLLs - and no
+# riscv64 one, so on riscv64 the module simply has no library to load.
+#
+# Two things make this recipe non-obvious:
+#
+#   1. The JS side needs no change. resolveLibPath() in 0.4.11 picks librust_pty.so for
+#      every non-arm64 Linux, so replacing the file is the whole port.
+#   2. The *foreign* prebuilts must not ship. opencode bundles bun-pty with Bun's file
+#      loader, which embeds every prebuilt cdylib it finds; an untouched package put an
+#      x64 librust_pty.so inside a riscv64 executable, and opencode's own arch check then
+#      refused it ("must contain only riscv64 code, but has ELF x64 at byte 198327984").
+#      Measured, not theoretical. So the published tarball keeps exactly one cdylib.
+#
+# That last point is why this recipe publishes a source tree rather than overlaying
+# upstream's tarball: an overlay can add a file, and this package has to *remove* seven.
+upstream:
+  repo: https://github.com/sursaone/bun-pty
+  ref: v0.4.11
+
+# The cdylib is Rust; the riscv64 gnu target is in the cross image and the build takes
+# fourteen seconds there.
+toolchain: cross
+variants: [glibc]
+artifacts:
+  glibc: out/bun-pty/**
+
+npm_publish:
+  # `main`: bun-pty is a single package - the JS wrapper and the library ship together,
+  # exactly as upstream publishes them.
+  - role: main
+    name: bun-pty
+    version: 0.4.11
+    dir: out/bun-pty
+    # Upstream's own manifest, unchanged: the file set is what this recipe alters, not the
+    # manifest (no os/cpu restriction exists to extend).
+    manifest_shape: upstream
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+physical:
+  registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-group
+  auth: none
+  source: registry
+  variants: [glibc]

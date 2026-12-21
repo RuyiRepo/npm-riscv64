@@ -1,0 +1,41 @@
+#!/bin/bash
+# Loads the published shape of the package in the riscv64 image and opens a real PTY.
+#
+# This is the check that could not be faked: a PTY either forks a process and reads its
+# output or it does not, and bun:ffi (not JSCallback) is what bun-pty uses.
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+# fetch staged the riscv64 bun (scripts/riscv64_bun.sh); its ICU libraries sit beside it.
+BUN="$OUT_DIR/bun/bin/bun"
+export LD_LIBRARY_PATH="$OUT_DIR/bun/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+test -x "$BUN" || { echo "ERROR: no staged bun at $BUN" >&2; exit 1; }
+pkg="$OUT_DIR/bun-pty"
+test -f "$pkg/rust-pty/target/release/librust_pty.so" || { echo "ERROR: no cdylib in $pkg" >&2; exit 1; }
+
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+cp -a "$pkg" "$workdir/bun-pty"
+cat > "$workdir/probe.ts" <<'TS'
+import { spawn } from "./bun-pty"
+const pty = spawn("echo", ["PTY_ALIVE_FROM_RISCV64"], { name: "xterm", cols: 80, rows: 24 })
+let out = ""
+pty.onData((d) => { out += d })
+pty.onExit(() => {
+  const ok = out.includes("PTY_ALIVE_FROM_RISCV64")
+  console.log("PTY_SPAWN_OK", ok, JSON.stringify(out.slice(0, 40)))
+  process.exit(ok ? 0 : 1)
+})
+TS
+cd "$workdir"
+"$BUN" run probe.ts
+echo "[test] ok"

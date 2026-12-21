@@ -1,0 +1,36 @@
+#!/bin/bash
+# Two inputs, both pinned:
+#   1. the source at the release tag, which is where the Rust cdylib is built from;
+#   2. upstream's published tarball, whose JavaScript is architecture independent and is
+#      republished unchanged (the JS is a thin bun:ffi binding; rebuilding it would need
+#      the very library the build produces).
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+REGISTRY="${RUYI_NPM_BASELINE:?RUYI_NPM_BASELINE is not set; the tarball is fetched from upstream}"
+REPO="${UPSTREAM_REPO:-https://github.com/sursaone/bun-pty}"
+REF="${UPSTREAM_REF:-v0.4.11}"
+VERSION="$(basename "$RECIPE_DIR")"
+
+rm -rf "$SRC_DIR"
+git clone --quiet --depth 1 --branch "$REF" "$REPO" "$SRC_DIR" || exit 1
+
+mkdir -p "$OUT_DIR"
+
+# The test probe needs a runtime; neither riscv64 image carries bun, so the fetch step
+# stages one for the later steps.
+bash "$WORKSPACE/scripts/riscv64_bun.sh" "$OUT_DIR"
+curl -sSfL -o "$OUT_DIR/bun-pty-$VERSION.tgz" "${REGISTRY%/}/bun-pty/-/bun-pty-$VERSION.tgz"
+rm -rf "$OUT_DIR/bun-pty"
+mkdir -p "$OUT_DIR/bun-pty"
+tar xzf "$OUT_DIR/bun-pty-$VERSION.tgz" -C "$OUT_DIR/bun-pty" --strip-components=1
+echo "[fetch] $(git -C "$SRC_DIR" describe --tags --always) + upstream tarball"

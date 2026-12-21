@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Proves the published @number0/iroh resolves the riscv64 binding and loads it.
+set -euo pipefail
+consumer="${PHYSICAL_CONSUMER:?physical.sh sets PHYSICAL_CONSUMER}"
+payload="$consumer/node_modules/@number0/iroh-linux-riscv64-gnu"
+[ -d "$payload" ] || { physical_check payload fail "@number0/iroh-linux-riscv64-gnu did not install"; exit 14; }
+physical_check binding present "$payload/iroh.linux-riscv64-gnu.node"
+if node -e 'const m=require(process.argv[1]); if(!m.Endpoint) process.exit(1)' \
+     "$payload/iroh.linux-riscv64-gnu.node" > /dev/null 2>&1; then
+  physical_check load ok
+else
+  physical_check load fail "the binding did not load under node"
+fi

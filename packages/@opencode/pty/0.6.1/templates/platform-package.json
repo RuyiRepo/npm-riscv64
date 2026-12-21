@@ -1,0 +1,9 @@
+{
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "os": ["{{os}}"],
+  "cpu": ["{{cpu}}"],
+  "libc": ["{{libc}}"],
+  "files": ["bin/opencode-pty"],
+  "publishConfig": { "access": "public" }
+}

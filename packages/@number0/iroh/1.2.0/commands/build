@@ -1,0 +1,30 @@
+#!/bin/bash
+# Builds the napi binding for riscv64 and stages the platform package.
+#
+# @napi-rs/cli is installed locally (npm), not from the recipe's own dependencies: the
+# tool only orchestrates cargo and writes the .node name, and pinning it here keeps the
+# package's release-time behaviour out of the picture.
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+TARGET="riscv64gc-unknown-linux-gnu"
+NODE_FILE="iroh.linux-riscv64-gnu.node"
+
+cd "$SRC_DIR/iroh-js"
+npm install --no-audit --no-fund --no-save @napi-rs/cli@3 > /dev/null
+npx napi build --platform --release --target "$TARGET"
+
+test -f "$NODE_FILE" || { echo "ERROR: napi produced no $NODE_FILE" >&2; ls *.node >&2; exit 1; }
+mkdir -p "$OUT_DIR/platform"
+install -m 0644 "$NODE_FILE" "$OUT_DIR/platform/$NODE_FILE"
+file -b "$OUT_DIR/platform/$NODE_FILE" | grep -q "RISC-V" || { echo "ERROR: not a RISC-V object" >&2; exit 1; }
+du -h "$OUT_DIR/platform/$NODE_FILE"

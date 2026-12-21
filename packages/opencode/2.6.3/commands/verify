@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Proves the *published* @opencode/cli works on real riscv64 hardware.
+#
+# The emulated test step runs the binary out of the build tree. This one starts where a
+# consumer starts: `npm install @opencode/cli` from the group registry, then the
+# launcher. What it proves is exactly what the two manifest edits are for:
+#
+#   * `cpu: [arm64, x64, riscv64]` - without it npm refuses the package on riscv64 with
+#     EBADPLATFORM, so nothing else can even be attempted;
+#   * the optionalDependency on @opencode/cli-linux-riscv64 - upstream's postinstall
+#     resolves the payload by the "-linux-riscv64" suffix, hard-links it to
+#     bin/opencode and fails loudly ("OpenCode does not provide a binary") when the
+#     package is absent.
+#
+# Facts and checks are reported through physical_fact / physical_check (see
+# scripts/physical_template.sh); this file writes no JSON itself.
+set -euo pipefail
+
+consumer="${PHYSICAL_CONSUMER:?physical.sh sets PHYSICAL_CONSUMER}"
+pkg_dir="$consumer/node_modules/@opencode/cli"
+[ -d "$pkg_dir" ] || {
+  echo "ERROR: @opencode/cli is not installed in $consumer" >&2
+  exit 13
+}
+
+physical_fact installed_version "$(node -p 'require(process.argv[1] + "/package.json").version' "$pkg_dir")"
+physical_fact installed_cpu "$(node -p 'JSON.stringify(require(process.argv[1] + "/package.json").cpu || null)' "$pkg_dir")"
+
+payload="$consumer/node_modules/@opencode/cli-linux-riscv64"
+if [ -d "$payload" ]; then
+  physical_fact payload_package "$payload"
+else
+  physical_check payload fail "the riscv64 payload package did not install"
+  exit 14
+fi
+physical_check payload present "$payload/bin/opencode"
+
+# The launcher upstream's postinstall hard-links; it is the file `opencode` runs.
+launcher="$pkg_dir/bin/opencode.exe"
+[ -x "$launcher" ] || {
+  physical_check launcher fail "postinstall did not link bin/opencode.exe (see the install log)"
+  exit 15
+}
+physical_fact launcher "$launcher"
+
+# The ICU libraries the payload ships beside the binary.
+physical_check icu present "$payload/lib/libicuuc.so.74"
+
+echo "[verify] --version"
+version_output="$("$consumer/node_modules/.bin/opencode" --version 2>&1 | tail -1)"
+physical_fact version_output "$version_output"
+case "$version_output" in
+  *riscv64*|"opencode v"*) ;;
+  *) physical_check version fail "unexpected --version output: $version_output" ;;
+esac
+
+echo "[verify] headless surfaces"
+for command in "--help" "run --help" "acp --help"; do
+  # shellcheck disable=SC2086
+  if "$consumer/node_modules/.bin/opencode" $command > /dev/null 2>&1; then
+    physical_check "opencode $command" ok
+  else
+    physical_check "opencode $command" fail "exited non-zero"
+  fi
+done
+
+echo "[verify] serve"
+PORT=40998
+"$consumer/node_modules/.bin/opencode" serve --port "$PORT" --hostname 127.0.0.1 > "$consumer/serve.log" 2>&1 &
+serve_pid=$!
+trap 'kill $serve_pid 2>/dev/null || true' EXIT
+code=""
+for _ in $(seq 1 60); do
+  sleep 1
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$PORT/" 2>/dev/null || true)"
+  case "$code" in 2??|3??|404) break ;; esac
+done
+kill "$serve_pid" 2>/dev/null || true
+trap - EXIT
+case "$code" in
+  2??|3??) physical_check serve "ok (GET / -> $code)" ;;
+  404)     physical_check serve "ok (server answered; web UI not embedded)" ;;
+  *)       physical_check serve fail "no HTTP answer on port $PORT (last: ${code:-none})" ;;
+esac
+
+echo "[verify] done"

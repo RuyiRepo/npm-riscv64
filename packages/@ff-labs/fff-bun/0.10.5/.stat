@@ -1,0 +1,59 @@
+# Metadata for @ff-labs/fff-bun 0.10.5 (see docs/recipe-spec.md).
+#
+# fff is the fuzzy file finder opencode uses for its file picker. The npm package
+# "@ff-labs/fff-bun" is a bun:ffi wrapper around libfff_c.so; it maps a Rust-style target
+# triple to a platform package ("@ff-labs/fff-bin-<os>-<arch>[-<libc>]") and loads the
+# library from there. On riscv64 the mapping throws "No npm package available", and the
+# package's own manifest restricts cpu to x64/arm64, so npm/bun do not even install it.
+#
+# Two increments, both in the published tarball rather than in the repository's source:
+#   * the manifest's cpu gains riscv64 (manifest_append), so the installer stops skipping
+#     the package - without it `bun install` prints "skipping @ff-labs/fff-bun@0.10.5:
+#     unsupported platform" and nothing else in this recipe runs on a consumer machine;
+#   * the JS mapping learns the riscv64 triple, and the payload is listed as an optional
+#     dependency. The wrapper is otherwise upstream's.
+#
+# The library itself is plain Rust (fff-c crate); nothing in it needs a source change.
+upstream:
+  repo: https://github.com/dmtrKovalenko/fff
+  ref: v0.10.5
+
+# A four-minute cross build on amd64 - the crate is large (it vendors a search engine).
+toolchain: cross
+variants: [glibc]
+artifacts:
+  glibc: out/platform/**
+
+npm_publish:
+  - role: binding
+    name: "@ff-labs/fff-bin-linux-riscv64-gnu"
+    version: 0.10.5
+    dir: out/platform
+    os: linux
+    cpu: riscv64
+    libc: glibc
+    main: libfff_c.so
+    manifest_shape: template
+    manifest_template: templates/platform-package.json
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+  - role: main
+    name: "@ff-labs/fff-bun"
+    version: 0.10.5
+    dir: out/fff-bun
+    manifest_shape: upstream
+    manifest_append:
+      cpu: [riscv64]
+    optional_dependencies:
+      - "@ff-labs/fff-bin-linux-riscv64-gnu"
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+physical:
+  registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-group
+  auth: none
+  source: registry
+  variants: [glibc]

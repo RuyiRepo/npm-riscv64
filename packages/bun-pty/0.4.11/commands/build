@@ -1,0 +1,45 @@
+#!/bin/bash
+# Builds the riscv64 cdylib and assembles the package.
+#
+# The Rust crate lives in rust-pty/ inside the repository; its cdylib name is
+# librust_pty.so, which is exactly the file bun-pty's resolver looks for on riscv64, so
+# no renaming is involved.
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+TARGET="riscv64gc-unknown-linux-gnu"
+LIBDIR="$OUT_DIR/bun-pty/rust-pty/target/release"
+
+cd "$SRC_DIR/rust-pty"
+cargo build --release --target "$TARGET"
+cd "$SRC_DIR"
+
+file -b "$SRC_DIR/rust-pty/target/$TARGET/release/librust_pty.so" | grep -q "RISC-V" || {
+  echo "ERROR: the cdylib is not a RISC-V object" >&2; exit 1; }
+
+mkdir -p "$LIBDIR"
+# Exactly one cdylib per architecture set: the released package carries the riscv64 one
+# only, because the bundler embeds whatever it finds (see the .stat comment).
+rm -f "$LIBDIR"/librust_pty*.so "$LIBDIR"/*.dylib "$LIBDIR"/*.dll
+rm -rf "$OUT_DIR/bun-pty/prebuilds"
+install -m 0644 "$SRC_DIR/rust-pty/target/$TARGET/release/librust_pty.so" "$LIBDIR/librust_pty.so"
+
+# The JS the package ships is upstream's; assert it still takes the riscv64 branch by
+# resolving to this file for any non-arm64 Linux, so a future release that changes that
+# rule fails here instead of on a consumer's machine.
+grep -q "librust_pty.so" "$OUT_DIR/bun-pty/src/library.ts" || {
+  echo "ERROR: bun-pty's src/library.ts no longer mentions librust_pty.so - re-read" >&2
+  echo "  resolveLibPath() before publishing; the riscv64 branch may have moved." >&2
+  exit 1; }
+
+echo "[build] cdylib files:"; ls -l "$LIBDIR"
+du -sh "$OUT_DIR/bun-pty"

@@ -1,0 +1,10 @@
+{
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "os": ["{{os}}"],
+  "cpu": ["{{cpu}}"],
+  "libc": ["{{libc}}"],
+  "main": "{{main}}",
+  "files": ["{{main}}"],
+  "publishConfig": { "access": "public" }
+}

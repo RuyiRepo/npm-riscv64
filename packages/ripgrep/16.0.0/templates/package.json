@@ -1,0 +1,16 @@
+{
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "license": "MIT OR Unlicense",
+  "description": "ripgrep, built for linux-riscv64 (static musl)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BurntSushi/ripgrep.git"
+  },
+  "os": ["{{os}}"],
+  "cpu": ["{{cpu}}"],
+  "files": ["bin/rg"],
+  "publishConfig": {
+    "access": "public"
+  }
+}

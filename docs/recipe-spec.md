@@ -194,6 +194,7 @@ Validation (the renderer refuses to build otherwise):
 | `overlay` paths must be relative and whitespace-free | they are copied, and a path with spaces is a shell trap |
 | `allow_overwrite` only applies to `upstream-tarball` | an overlay that replaces upstream files must be an explicit decision |
 | `manifest_shape: template` needs `manifest_template`, and it must name and version the package as the recipe does | a template that disagrees with `.stat` publishes something nobody declared |
+| `manifest_append` needs `manifest_shape: upstream` and only takes `cpu`/`os`/`libc`, each a non-empty list of distinct non-empty strings | a generated or template manifest writes those fields explicitly; the other fields have one right value, which is a template's job |
 | `manifest_shape` and `generate_manifest` are exclusive | two spellings of one decision |
 | `optional_dependencies` belongs on `role: main` and must name platform packages of this recipe at this version | npm resolves those by name, so a typo downloads the wrong package or nothing |
 | `upstream_increments[].patch` must live under `upstream/` and declare `touches` and `pr` | see §11 - those files are the increment this recipe publishes, not build inputs |
@@ -259,6 +260,82 @@ Seven fixed names: `fetch`, `patch`, `build`, `test`, `publish`, `install`, `ver
   carries metadata next to its binaries (`codex-package.json`), and data files say
   nothing about a loader. An artifact set with no ELF file at all cannot support the
   claim and fails.
+
+### 3.1 What a snippet's environment holds
+
+The container is given a short, fixed list. Nothing from `.stat` is exported - a snippet
+that needs `upstream.ref` writes it down (that is what `codex`, `swc`, `lightningcss` and
+`tlon-skill` do), and one that needs a registry reads the name the renderer exports.
+
+| step | directories | registries | notes |
+| --- | --- | --- | --- |
+| `fetch` | `SRC_DIR`, `RECIPE_DIR`, `TMP_DIR` | `RUYI_NPM_DEPENDENCIES` (the group), `RUYI_NPM_BASELINE` (npmjs) | the only step that gets `RECIPE_DIR`, which is how a recipe stages its own patch files for later steps |
+| `patch` | `SRC_DIR` | both | `RECIPE_DIR` is **not** set: read staged inputs from `OUT_DIR/work` |
+| `build` | `SRC_DIR` | both | `RECIPE_DIR` is not set either |
+| `test` | `SRC_DIR`, `RECIPE_DIR` | both, plus `RUYI_NPM_PUBLISH` | |
+| `publish` | — | `RUYI_NPM_PUBLISH` | runs on the runner, not in a container |
+| `install` / `verify` | `RECIPE_DIR`, `PHYSICAL_*` | — | see §12 |
+
+Every step also gets `RISCV_VARIANT` / `RISCV_LIBC`, `HOME=/w/.container-home` and
+`npm_config_*`, runs with the workspace as its working directory, and runs under whatever
+`set -u` discipline the snippet chooses. Four consequences, each measured on a real run:
+
+* **The working directory differs per step, and the artifact root is the source tree.**
+  `fetch` and the patch step start at the workspace root, but `build` and `test` start
+  *inside* the source tree (`-w /w/{{src.dir}}`). Meanwhile the publisher resolves every
+  artifact under the tree (§6.1: `dir: out/x` is read as `src/out/x`), which is exactly
+  `$PWD/out` for a build step. So there is one right answer, and it is the same from
+  anywhere - source the shared resolver instead of deriving it:
+
+  ```sh
+  . "$WORKSPACE/scripts/step_dirs.sh"     # sets WORKSPACE, SRC_DIR, OUT_DIR (absolute)
+  ```
+
+  Reading the relative `src` as relative to `$PWD` gives `/w/src/src`: measured as
+  `cd: /w/src/src: No such file or directory` in every native recipe and as
+  `binding.gyp not found (cwd: /w/src/src)` in the watcher one. `scripts/step_dirs.sh`
+  finds the workspace root by walking to the **outermost** directory that holds
+  `packages/` and `scripts/` - the nearest match is not enough, because upstream
+  monorepos (fff-bun) ship a `packages/` and a `scripts/` of their own.
+
+* **The images do not carry every tool.** No `xxd` (use `od -An -v -tx1`), no `bun`
+  (stage one with `scripts/riscv64_bun.sh`, which pins the digest), `node-gyp` is the
+  image's 11.1.0 (`npx node-gyp` fetches a release that crashes on node 20.19.2), and
+  `file`, `readelf`, `od`, `python3`, `git`, `curl`, `tar`, `node` are all present.
+* **Rust repositories pin their own toolchain**, so `rustup` switches away from the
+  image's 1.100.0 and the pinned one has no riscv64 std: call `rustup target add "$TARGET"`
+  rather than assuming the image's `rustup target list` applies (§11.1's rolldown lesson).
+* **A recipe-supplied `patch` step runs.** The template used to decide the step's
+  existence from `patches/` and derived increments alone, so a recipe that brought its own
+  `commands/patch` rendered the script into `steps/` and never ran it. `has.patches` now
+  also asks whether the recipe supplies one.
+
+Inputs a later step needs are staged by `fetch` into `out/work/`: it is the only step that
+receives `RECIPE_DIR`, so it is where a recipe copies its own patch files (`out/work/upstream/`)
+and where a generated record such as `lightningcss-lock.json` is written. A later step reads
+`$OUT_DIR/work/...` and needs nothing else from the recipe.
+
+A consumer recipe whose payloads are themselves published packages cannot fetch or install
+before they exist, so the publish order is part of the recipe: `packages/opencode` names the
+recipe that publishes each missing payload and stops, rather than failing inside `tar`.
+
+The pipeline orders nothing **between** recipes: `build` and `publish` are matrices that run
+the detected recipes concurrently, so there is no way for a PR that adds both a payload recipe
+and the consumer to satisfy that dependency in one run. The lever is the manual run: once the
+payloads are published, `workflow_dispatch` with
+
+```
+packages = opencode
+```
+
+builds, tests and publishes the named recipes even though nothing in them changed
+(`BUILD_PACKAGES`; `pkg` or `pkg@ver`, comma-separated, scopes included). That run is also
+allowed to publish - naming recipes is as explicit a delivery request as `republish=true` -
+which is why the same lever drives both halves (§8.1).
+
+`tests/test_step_env.py` reads the contract out of the templates (not out of this table)
+and fails on a snippet that requires a variable the step does not export, that writes
+`$OUT_DIR` after a `cd` without resolving it, or that calls `xxd`.
 
 ## 4. Merging `common` and `patches`
 
@@ -371,7 +448,7 @@ publish shape - or fix its integrity hash - without invalidating every cached bu
 
 | shape | behaviour |
 | --- | --- |
-| `upstream` | the manifest that came with the package is kept field for field; only `optionalDependencies` (merged, see below) and `publishConfig.registry` are written, and a `publishConfig.provenance` is dropped (see below) |
+| `upstream` | the manifest that came with the package is kept field for field; only `optionalDependencies` (merged, see below), the `manifest_append` fields and `publishConfig.registry` are written, and a `publishConfig.provenance` is dropped (see below) |
 | `generated` | created when missing, updated when present: `name`/`version` come from `.stat`, and `os`/`cpu`/`libc`/`main`/`engines` are written when declared |
 | `template` | `templates/package.json` with `{{name}} {{version}} {{registry}} {{os}} {{cpu}} {{libc}} {{main}}` substituted; a leftover placeholder is an error |
 
@@ -388,6 +465,26 @@ upstream lists survives, nothing but the packages this recipe publishes is added
 running the publish step twice produces the same manifest. "The count must grow" was
 wrong - a recipe that publishes out of its own build tree writes the entry into that
 manifest, so the second run would have refused a no-op.
+
+`manifest_append` extends the platform-restriction arrays of an upstream manifest
+(`cpu`, `os`, `libc`, and nothing else - a field with one right value belongs in a
+template). It is the narrow answer to a specific failure: a wrapper that ships its
+payload as an optional dependency but never declares the CPU it supports is rejected by
+npm before the payload is even resolved. `@opencode/cli` carries no `cpu` field, so
+`npm install` on riscv64 stops with `EBADPLATFORM: wanted x64, arm64` and the riscv64
+payload is never considered; adding `cpu: [riscv64]` is the whole fix. The union is
+additive (upstream's values survive), idempotent (a second run adds nothing), refused
+on any shape but `upstream`, and read back after the write - a manifest that claims a
+CPU it does not list is exactly the silent divergence this repository exists to prevent.
+
+```yaml
+npm_publish:
+  - role: main
+    name: "@opencode/cli"
+    manifest_shape: upstream
+    manifest_append:
+      cpu: [riscv64]
+```
 
 `publishConfig.registry` in the manifest is realigned to the recipe's registry: npm
 gives `publishConfig` precedence over `--registry`, so an upstream manifest pinning
@@ -521,7 +618,10 @@ update, and the original name's consumers get no riscv64 support.
 
 Large packages need a registry that accepts them: verdaccio's default
 `max_body_size` is 10 MB, so an L2 rehearsal of a package carrying a native binding
-needs `max_body_size: 100mb` in its config.
+needs a raised limit. `tests/l2_publish.py` sets `max_body_size: 256mb`, the same limit the
+real registry runs with, so the rehearsal and production agree about what is too big. For
+scale: the largest package this repository publishes is the opencode riscv64 payload at
+99.9 MB, and a 100 MB limit would have left it 50 KB of headroom.
 
 ### 6.5 The dry run: a pull request assembles, only a merge uploads
 
@@ -566,6 +666,63 @@ The reason is not tidiness. npm records every optional dependency it cannot inst
 the consumer at all - the installed `@tloncorp/tlon-skill` came up without `.bin/tlon`,
 which is the entry point the hardware check runs. npm 10 fixed the link loss; publishing
 only the package this registry serves avoids the failure on every npm.
+
+### 6.7 Republishing an upstream wrapper, and the lockfiles of its consumers
+
+Most packages in this repository are republished upstream wrappers: same name, same
+version, with riscv64 platform packages added to `optionalDependencies` and
+`publishConfig.registry` pointed here (`lightningcss`, `rolldown`, `@ff-labs/fff-bun`,
+`@number0/iroh`, `@parcel/watcher`, `@opencode/pty`, `bun-pty`). That is deliberate and not
+up for replacement: asking users to assemble a riscv64 dependency tree themselves is the
+opposite of what this registry exists for.
+
+The consequence is that the registry serves **the same name and version with different
+bytes**, which every consumer lockfile contradicts. A lockfile records both a tarball URL
+and an integrity digest; when the digest describes upstream's bytes, installing through a
+group that answers with ours fails before anything is written:
+
+```
+error: Integrity check failed for tarball: lightningcss
+error: failed to download lightningcss@1.33.0: IntegrityCheckFailed
+```
+
+Changing the URL alone is not a fix - the digest still describes the other tarball. A
+consumer recipe that pins such a package must reshape the lockfile entry so **both fields
+describe the same tarball**, which is what `packages/opencode/2.6.3/commands/patch` does
+for `lightningcss`: it downloads this registry's tarball, records its sha512, and writes
+url + integrity together.
+
+And adding a platform package is not enough either, which is the part that is easy to miss:
+
+| what changed | what installing gets you |
+| --- | --- |
+| the wrapper's manifest lists `lightningcss-linux-riscv64-gnu` | **nothing.** An optional dependency with no resolution in the lockfile is not installed; measured: the tree came out without any riscv64 binding |
+| the lockfile gains a resolution for the platform package | installed when `os`/`cpu` match the host |
+
+So the same consumer step also inserts the platform packages' resolutions: url, integrity,
+and the host triple. `libc` **is** recorded here even though upstream's own entries omit it,
+because without it the installer cannot tell `-gnu` from `-musl` and installs both (measured:
+4 MB of dead weight per architecture, and a musl `.node` next to a glibc one).
+
+The whole reshape is one shared step, `scripts/lock_patch.py`:
+
+| subcommand | what it does |
+| --- | --- |
+| `record` | downloads the wrapper and its platform packages, records each one's sha512, and checks the specs before downloading (a version mismatch fails in milliseconds) |
+| `apply` | rewrites the lockfile: url + integrity as a pair, `optionalDependencies` on the wrapper, a resolution per platform package. Idempotent |
+| `verify` | the gate: every recorded entry present, every digest matching, every platform package listed and tagged. Non-zero exit on any disagreement |
+
+A recipe writes the record in its fetch step and runs `apply` then `verify` in its patch
+step (`packages/opencode/2.6.3/commands/{fetch,patch}`). `tests/test_lock_patch.py` pins the
+three rules and also fails when a recipe rewrites `bun.lock` by hand instead of calling the
+tool, so a contributor who has not met these failures cannot reintroduce them.
+
+Two rules follow, and they are what a new consumer recipe has to honour:
+
+1. **never** edit only one field of a pinned entry - url and integrity are a pair;
+2. when a republished wrapper gains a platform package that the consuming tree must
+   actually load on riscv64, the lockfile needs that package's resolution as well as the
+   wrapper's dependency list.
 
 ## 7. What the renderer generates
 
@@ -736,6 +893,13 @@ after every variant of a recipe, collects each variant's build tree, and publish
 detect → build (pkg@ver [glibc])  ↘
        → build (pkg@ver [musl])   → publish (pkg@ver)  → one action run, one registry write
 ```
+
+Both of those are matrices, so recipes are independent of each other within a run. Where a
+recipe cannot be - `packages/opencode` needs the six payload recipes published first (§3.1) -
+the dependency is satisfied by a second run: `workflow_dispatch` with `packages=` naming the
+consumer. Change detection legitimately sees nothing to do on that run (the commit is the
+same one), and refusing to build is the right answer for every other recipe, so the operator
+names what to build rather than asking the pipeline to guess an order it does not model.
 
 * the build job never publishes; it uploads its artifact *and* its tree, cache hit or not
   (the publish job needs this run's copy);

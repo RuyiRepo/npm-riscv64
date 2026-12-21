@@ -1,0 +1,43 @@
+#!/bin/bash
+# Cross-builds the daemon for riscv64 and stages the payload.
+#
+# GHOSTTY_SOURCE_DIR is how build.rs takes a pre-fetched checkout instead of cloning
+# Ghostty itself (it does that at build time otherwise, which a reproducible build cannot
+# allow). ZIG_GLOBAL_CACHE_DIR/LOCAL point inside the workspace because the build user
+# cannot write the image's home directory.
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+TARGET="riscv64gc-unknown-linux-gnu"
+
+# fetch stages this: the build step has no RECIPE_DIR.
+git -C "$SRC_DIR" apply "$OUT_DIR/work/0001-riscv64-zig-target.patch"
+
+export PATH="$OUT_DIR/zig:$PATH"
+export GHOSTTY_SOURCE_DIR="$OUT_DIR/ghostty"
+export ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache/global"
+export ZIG_LOCAL_CACHE_DIR="$PWD/.zig-cache/local"
+mkdir -p "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
+
+cd "$SRC_DIR/packages/process-daemon"
+# The repositories pin their own toolchain (fff: "stable", opencode: 1.90.0), so rustup
+# switches away from the image's 1.100.0 - and the pinned toolchain has no riscv64 std.
+# Ask rustup for it instead of assuming the image's list applies (same lesson as the rolldown
+# recipe, which failed with E0463 for the same reason).
+rustup target add "$TARGET"
+cargo build --release --target "$TARGET"
+
+mkdir -p "$OUT_DIR/platform/bin"
+install -m 0755 "target/$TARGET/release/opencode-pty" "$OUT_DIR/platform/bin/opencode-pty"
+file -b "$OUT_DIR/platform/bin/opencode-pty" | grep -q "RISC-V" || {
+  echo "ERROR: the daemon is not a RISC-V executable" >&2; exit 1; }
+du -h "$OUT_DIR/platform/bin/opencode-pty"

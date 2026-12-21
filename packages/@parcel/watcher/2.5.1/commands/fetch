@@ -1,0 +1,30 @@
+#!/bin/bash
+# The source at the tag (the addon is compiled from it) and upstream's main tarball,
+# whose JavaScript is what ships unchanged.
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+REGISTRY="${RUYI_NPM_BASELINE:?RUYI_NPM_BASELINE is not set}"
+REPO="${UPSTREAM_REPO:-https://github.com/parcel-bundler/watcher}"
+REF="${UPSTREAM_REF:-v2.5.1}"
+VERSION="$(basename "$RECIPE_DIR")"
+
+rm -rf "$SRC_DIR"
+git clone --quiet --depth 1 --branch "$REF" "$REPO" "$SRC_DIR" || exit 1
+
+mkdir -p "$OUT_DIR"
+curl -sSfL -o "$OUT_DIR/watcher-$VERSION.tgz" \
+  "${REGISTRY%/}/@parcel/watcher/-/watcher-$VERSION.tgz"
+rm -rf "$OUT_DIR/watcher"
+mkdir -p "$OUT_DIR/watcher"
+tar xzf "$OUT_DIR/watcher-$VERSION.tgz" -C "$OUT_DIR/watcher" --strip-components=1
+echo "[fetch] $(git -C "$SRC_DIR" describe --tags --always)"

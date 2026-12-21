@@ -1,0 +1,53 @@
+#!/bin/bash
+# Exercises the published shape in the riscv64 image: the wrapper resolves the riscv64
+# payload and the search actually returns files.
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+# fetch staged the riscv64 bun (scripts/riscv64_bun.sh).
+BUN="$OUT_DIR/bun/bin/bun"
+export LD_LIBRARY_PATH="$OUT_DIR/bun/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+test -x "$BUN" || { echo "ERROR: no staged bun at $BUN" >&2; exit 1; }
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+mkdir -p "$workdir/node_modules/@ff-labs/fff-bin-linux-riscv64-gnu"
+cp -a "$OUT_DIR/fff-bun" "$workdir/node_modules/@ff-labs/fff-bun"
+cp "$OUT_DIR/platform/libfff_c.so" "$workdir/node_modules/@ff-labs/fff-bin-linux-riscv64-gnu/libfff_c.so"
+cat > "$workdir/node_modules/@ff-labs/fff-bin-linux-riscv64-gnu/package.json" <<'JSON'
+{ "name": "@ff-labs/fff-bin-linux-riscv64-gnu", "version": "0.10.5", "os": ["linux"], "cpu": ["riscv64"], "libc": ["glibc"], "main": "libfff_c.so" }
+JSON
+mkdir -p "$workdir/fixtures" && printf 'alpha\n' > "$workdir/fixtures/alpha.txt"
+cat > "$workdir/probe.ts" <<'TS'
+import { FileFinder } from "@ff-labs/fff-bun"
+// The API hands back Result records ({ ok, value }) rather than the objects themselves, and
+// grep() takes its query as the first argument - reading the types before writing the probe
+// is the difference between "the artifact is broken" and "the probe is wrong".
+const created = FileFinder.create({ basePath: "fixtures", disableWatch: true })
+if (!created.ok) { console.error("CREATE_FAILED", created.error); process.exit(1) }
+const finder = created.value
+const scanned = finder.waitForScanBlocking(5000)
+if (!scanned.ok) { console.error("SCAN_FAILED", scanned.error); process.exit(1) }
+const found = finder.fileSearch("alpha")
+if (!found.ok) { console.error("SEARCH_FAILED", found.error); process.exit(1) }
+const hits = (found.value.items ?? []).map((item: { relativePath: string }) => item.relativePath)
+console.log("SEARCH", JSON.stringify(hits))
+const grep = finder.grep("alpha")
+if (!grep.ok) { console.error("GREP_FAILED", grep.error); process.exit(1) }
+const lines = (grep.value.items ?? []).map((item: { lineContent: string }) => item.lineContent)
+console.log("GREP", JSON.stringify(lines))
+const ok = hits.some((hit: string) => hit.includes("alpha")) && lines.some((line: string) => line.includes("alpha"))
+console.log(ok ? "FFF_FUNCTIONAL_OK" : "FFF_FUNCTIONAL_FAILED")
+process.exit(ok ? 0 : 1)
+TS
+cd "$workdir"
+"$BUN" run probe.ts
+echo "[test] ok"

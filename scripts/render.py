@@ -586,6 +586,18 @@ def _publish_spec(entry: dict, entries: list[dict], recipe_dir: Path | str) -> d
         # still carries 9.2.0). See _validate_publish_entries for the recipe side.
         if entry.get("optional_dependencies_replace"):
             spec["optional_replace"] = True
+    # Fields the recipe unions into an upstream manifest (F1, .dsh/plan.md): the wrapper
+    # packages that ship per-platform payloads sometimes carry no cpu/os restriction at
+    # all, and npm then refuses to install them on riscv64 before the optional dependency
+    # is even considered. The renderer only forwards the fields; the publish step is
+    # where the union, the idempotence and the read-back assertion live.
+    append = entry.get("manifest_append")
+    if append:
+        spec["manifest_append"] = {
+            str(field): [str(value) for value in values]
+            for field, values in append.items()
+            if isinstance(values, (list, tuple)) and values
+        }
     # Which dist-tag this publish takes. A suffixed platform version must never land on
     # `latest` (CX4), so the tag travels in the spec and reaches npm publish as --tag.
     spec["tag"] = str(entry.get("tag") or "latest")
@@ -912,7 +924,10 @@ def build_variables(
             "recipe.dir": recipe_dir,
             "src.dir": SRC_DIR,
             "steps.dir": steps_dir,
-            "has.patches": bool(layers.patches) or bool(derived),
+            # A recipe that supplies its own patch step needs the step emitted too: the
+            # template decides whether it exists at all, so without this a custom
+            # commands/patch was rendered into steps/ and never run.
+            "has.patches": bool(layers.patches) or bool(derived) or "patch" in layers.commands,
             "job.cross": cross,
             "job.toolchain": rl.toolchain_kind(stat),
             "build.platform": build_platform,

@@ -1,0 +1,21 @@
+#!/bin/bash
+# The crate source at the release tag - nothing else. ripgrep's asset layout is not
+# reused; this build produces its own tarball (see commands/build).
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+rm -rf "$SRC_DIR"
+REPO="${UPSTREAM_REPO:-https://github.com/BurntSushi/ripgrep}"
+REF="${UPSTREAM_REF:-16.0.0}"
+
+git clone --quiet --depth 1 --branch "$REF" "$REPO" "$SRC_DIR" || exit 1
+echo "[fetch] ripgrep $(git -C "$SRC_DIR" describe --tags --always)"

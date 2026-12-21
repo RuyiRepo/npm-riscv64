@@ -1,0 +1,30 @@
+Upstream-PR: build the terminal daemon for riscv64
+Upstream-Repo: https://github.com/anomalyco/opencode
+Upstream-Base: v2.6.3 (af61279c)
+Upstream-Files: packages/process-daemon/build.rs
+
+Why: the daemon's build.rs translates cargo targets into Zig targets before it hands the
+Ghostty VT library to `zig build`, and the table has no riscv64 entry - so a riscv64 build
+stops with "unsupported Zig target".
+
+What: one row, `riscv64gc-unknown-linux-gnu => riscv64-linux-gnu`. Zig 0.16 accepts that
+triple and produces the static archive the crate links; the resulting binary's glibc floor
+is 2.39 (measured), below what the riscv64 bun runtime already requires.
+
+Note: a second change is needed on riscv64, but it belongs to Ghostty, not opencode:
+Highway's RVV target cannot be built by Zig's clang, so the recipe compiles RVV out of the
+vendored Ghostty source (third_party-ghostty-highway.patch). That is a dependency patch,
+not an increment of this release.
+
+diff --git a/packages/process-daemon/build.rs b/packages/process-daemon/build.rs
+index 1dbf8428..1a5ffa0a 100644
+--- a/packages/process-daemon/build.rs
++++ b/packages/process-daemon/build.rs
+@@ -110,6 +110,7 @@ fn main() {
+             "aarch64-unknown-linux-gnu" => "aarch64-linux-gnu",
+             "x86_64-unknown-linux-musl" => "x86_64-linux-musl",
+             "aarch64-unknown-linux-musl" => "aarch64-linux-musl",
++            "riscv64gc-unknown-linux-gnu" => "riscv64-linux-gnu",
+             "x86_64-apple-darwin" => "x86_64-macos",
+             "aarch64-apple-darwin" => "aarch64-macos",
+             "x86_64-pc-windows-msvc" => "x86_64-windows-msvc",

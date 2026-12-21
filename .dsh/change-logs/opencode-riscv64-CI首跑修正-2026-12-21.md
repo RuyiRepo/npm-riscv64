@@ -1,0 +1,119 @@
+# opencode riscv64 — 首次真实 CI 运行的修正（2026-12-21）
+
+第一次把七个新配方（`opencode/2.6.3` + 六个原生件）交给 CI 跑，**七个都在 fetch 第一步就失败**。
+本地一直是绿的，因为它们不是在 CI 的合约下跑的：我写脚本时假设了一批 `.stat` 字段和注册表名会被
+导出到容器里，实际没有。逐个修完并在**真实镜像、真实环境变量**下重放，七个配方的 fetch 全部通过，
+六个原生件的 build/test 也全部通过。
+
+## 1. 失败清单与根因
+
+| # | 症状 | 根因 | 证据 |
+| --- | --- | --- | --- |
+| 1 | `UPSTREAM_REF: UPSTREAM_REF is not set`（六个配方） | 框架**不导出** `.stat` 的 `upstream.ref`；仓库里已有配方（codex / swc / lightningcss / tlon-skill）都是把 repo/ref 写死在脚本里 | `action.template.yml` 的 `docker run` 只传 `SRC_DIR`/`RECIPE_DIR`/`TMP_DIR`/两个注册表/ABI |
+| 2 | `RUYI_NPM_GROUP: ... is not set`（opencode） | 组注册表的环境变量名是 `RUYI_NPM_DEPENDENCIES` | 同上；`RUYI_NPM_BASELINE` 是 npmjs |
+| 3 | `commands/patch` **从未被执行** | 模板用 `has.patches` 决定是否渲染 patch 步骤，而它只看 `patches/` 与 derived increment，不看配方自带 `commands/patch`；渲染出的 `steps/patch.sh` 存在但没人调用 | 渲染 opencode 的 action：只有 fetch/build/test，没有 "apply patches" |
+| 4 | patch/build 里 `RECIPE_DIR` 未定义 | 只有 fetch 与 test 步骤拿到 `RECIPE_DIR`；build/patch 没有 | 渲染出的步骤 env 逐行对照 |
+| 5 | 产物"生成成功"但测试找不到 | 步骤以**相对路径**给 `SRC_DIR=src`/`OUT_DIR=out`，脚本 `cd` 进源码树后再写 `$OUT_DIR` → 落到 `src/out/` | ripgrep：`out/bin/rg` 不存在，`src/out/bin/rg` 在 |
+
+## 2. 改了什么
+
+- **六个配方**：`UPSTREAM_REPO`/`UPSTREAM_REF` 写死并保留 `${VAR:-默认}` 覆盖入口；克隆命令改用 `$REPO`。
+- **opencode**：`REGISTRY` 改用 `RUYI_NPM_DEPENDENCIES`；`REPO_ROOT` 取 `$(pwd)`（容器工作目录是 /w，
+  `$0` 是 `.rendered/` 下的脚本，推不出仓库根）；`VERSION` 写死 2.6.3（build 步骤没有 `RECIPE_DIR`）。
+- **框架**：`scripts/render.py` 的 `has.patches` 增加 `or "patch" in layers.commands`，并提供测试
+  `test_a_recipe_supplied_patch_step_is_rendered_and_run`。
+- **路径纪律**：所有 build/test/patch 脚本在**任何 `cd` 之前**把 `SRC_DIR`/`OUT_DIR` 解析成绝对路径；
+  顺带修掉 `"$PWD/$OUT_DIR"`（绝对化后变成 `/w//w/out`）。
+- **输入暂存**：fetch 把后续步骤要用的东西暂存到 `out/work/`（`upstream/0001-*.patch`、`lightningcss-lock.json`），
+  patch/build 只读 `$OUT_DIR/work/...`。
+- **共享 bun**：新增 `scripts/riscv64_bun.sh`（digest 固定），opencode 编译、bun-pty 与 fff 的测试探针共用；
+  两个测试步骤此前直接调用 `bun`，而镜像里没有。
+- **工具可用性**：`xxd` 在 riscv64 镜像里不存在（fetch 的 digest 校验因此失败）→ 改用 `od -An -v -tx1`；
+  watcher 的 `npx node-gyp` 会拉最新版并在 node 20.19.2 上崩（undici `reading 'bind'`）→ 用镜像自带的 node-gyp 11.1.0。
+- **rustup**：fff / opencode 仓库各自带 `rust-toolchain.toml`（`stable` / `1.90.0`），rustup 会切走镜像的
+  1.100.0，而那个 toolchain 没有 riscv64 std → build 里显式 `rustup target add "$TARGET"`（与 rolldown 同一课）。
+- **配方逻辑修正**（这几条是配方本身的错，不是环境）：
+  - ripgrep musl 链接失败（jemalloc 的 `__ffsdi2`）→ `-C link-arg=-lgcc`；
+  - fff 的 `exports` 把 `"bun"` 条件指向 `src/index.ts`，只改 `dist/index.js` 时 bun 消费者仍抛
+    `Unsupported architecture: riscv64` → 两个文件都改；
+  - fff 测试探针按真实 API 重写（`Result` 包装 + `grep(query, options)`）;
+  - bun-pty 的断言对象改为 `src/library.ts`（发布物里 `dist/` 只有 `.d.ts`）；
+  - watcher 的 native `subscribe(dir, cb, options)` 少第三个参数会在 napi 里抛
+    `Cannot convert undefined or null to object`。
+
+## 3. 验证（真实镜像、真实 env 重放）
+
+| 配方 | fetch | build | test |
+| --- | --- | --- | --- |
+| `ripgrep@16.0.0` | ✅ | ✅ cross-musl | ✅ musl 镜像跑真实搜索 |
+| `bun-pty@0.4.11` | ✅ | ✅ cross | ✅ riscv64 里真开 PTY |
+| `@ff-labs/fff-bun@0.10.5` | ✅ | ✅ cross（3m50s） | ✅ `SEARCH ["alpha.txt"]` / `GREP ["alpha"]` |
+| `@number0/iroh@1.2.0` | ✅ | ✅ cross | ✅ |
+| `@parcel/watcher@2.5.1` | ✅ | ✅ riscv64 原生 | ✅ 收到 `create:/dir/a.txt` 事件 |
+| `@opencode/pty@0.6.1` | ✅ | ✅ cross | ✅ |
+| `opencode@2.6.3` | ⛔ 见下 | 见下 | 见下 |
+
+opencode 的 fetch 现在会**明确报出缺哪个载荷并点名对应配方**，而不是在 `tar` 里报
+"Error is not recoverable"：
+
+```
+ERROR: @opencode/pty-linux-riscv64-gnu@0.6.1 is not in https://.../npm-riscv-group
+  This payload is built by packages/@opencode/pty - build and publish that recipe
+  first. opencode embeds its payloads at build time, so its publish comes last.
+```
+
+这是发布顺序，不是缺陷：opencode 在构建时内嵌六个载荷，且 `bun install` 期间 `@opencode/pty` 的
+postinstall 就要解析它自己的平台包，所以**六个原生件必须先发布**（S4 的顺序）。本仓库内无法在不发布
+的情况下重放这一步；patch 步骤已在干净树上验证通过（增量 patch 干净应用 + lockfile 重塑 + `verify` 通过）。
+
+## 4. 遗留
+
+1. `@parcel/watcher` 的 addon 在进程退出拆除订阅时 `free(): double free detected in tcache 2`（事件已送达之后）。
+   上游 native teardown 的缺陷，不是产物问题：测试探针在打印事件后自 SIGKILL，步骤以"事件是否送达"判定，
+   并在脚本里写明这一点。
+2. opencode 的 build/test 需要在 S4 发布六个载荷之后再验证一次。
+3. 三个新门禁已加进 `tests/test_step_env.py`：环境变量白名单（从模板读，不手写）、`cd` 前必须绝对化目录、
+   禁用 `xxd`。
+
+## 5. 第二、三次 CI 运行：步骤的**工作目录**与产物根
+
+第一次修完之后 CI 仍然在四个配方上挂在路径：`cd: /w/src/src: No such file or directory`
+（bun-pty / iroh / fff-bun / opencode-pty）与 `binding.gyp not found (cwd: /w/src/src)`
+（watcher）。根因是我先前的重放用了错的容器工作目录 —— action 并不是所有步骤都在 `/w` 跑：
+
+| 步骤 | 工作目录（模板） |
+| --- | --- |
+| `fetch upstream source` | `/w` |
+| `apply patches` | `/w` |
+| `build` / `test` / covered test | `/w/{{src.dir}}/{{upstream.subdir}}` → `/w/src` |
+
+而 `SRC_DIR=src`、`OUT_DIR=out` 是**相对工作区根**的；同时发布侧把产物解析在源码树之下
+（§6.1：`dir: out/x` 读作 `src/out/x`，codex 的 `ROOT="$PWD"; VENDOR="$ROOT/out/..."` 一直是这么做的）。
+所以正确答案只有一个，且从任何目录都相同。
+
+新增 `scripts/step_dirs.sh`：向上找到**最外层**同时含 `packages/` 与 `scripts/` 的目录作为工作区根
+（最近的匹配不行 —— fff-bun 自己的 monorepo 就有 `packages/` 与 `scripts/`，第一次实现因此把工作区
+判成 `/w/src`，又回到 `/w/src/src`），令 `SRC_DIR=<root>/src`、`OUT_DIR=$SRC_DIR/out`。七个配方的
+15 个片段全部改为 source 它。
+
+两个目录 bug 现在由**可执行**测试钉住：`tests/test_step_dirs.py` 构造真实布局（根、树内、嵌套上游
+monorepo、绝对路径覆盖、无工作区）并运行脚本；`tests/test_step_env.py` 从模板读「哪些步骤不在根目录」
+的合约，读 `SRC_DIR`/`OUT_DIR` 的 build/test 片段必须 source 解析器，整行注释里提到变量不算引用。
+
+用真实工作目录重放（fetch 在 /w，build/test 在 /w/src）：六个原生件 fetch → build → test 全绿，
+产物落在 `src/out/...`（发布侧要找的地方）。
+
+## 6. 排序：opencode 必须在前六项**发布**之后
+
+opencode 的 `bun install` 要解析 `@opencode/pty` 的 `optionalDependencies`，所以六个载荷必须**已发布**，
+而不只是已构建（本机重放：`Cannot find module '@opencode/pty-linux-riscv64-gnu/bin/opencode-pty'`）。
+流水线里 `build` 与 `publish` 都是矩阵、配方之间不排序，所以单次运行无法满足这个依赖。
+
+按决策采用「手动两段」，并补上缺的那一半：`workflow_dispatch` 新增 `packages` 输入
+（`BUILD_PACKAGES`，`pkg` 或 `pkg@ver`，支持 scope）。第二次运行时改动集为空、变更检测什么都不会选中，
+所以由操作者点名要构建/发布的配方 —— 这既是补上触发手段，也不引入一个流水线并不建模的排序概念。
+文档写在 `docs/recipe-spec.md` §3.1 与 §8.1，`tests/test_detect.py` 覆盖点名、scope 解析、未知配方报错、
+非手动运行拒绝。
+
+S4 的具体顺序：① 跑一次，六个原生件 build/test/publish；② `workflow_dispatch` 且 `packages=opencode`，
+opencode 的 fetch 才能取到载荷并完成 build/test/publish。

@@ -1,0 +1,19 @@
+{
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/anomalyco/opencode.git"
+  },
+  "os": ["{{os}}"],
+  "cpu": ["{{cpu}}"],
+  "libc": ["{{libc}}"],
+  "files": ["bin/opencode", "lib"],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

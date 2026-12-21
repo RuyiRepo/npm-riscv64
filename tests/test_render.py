@@ -293,6 +293,19 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(action["inputs"]["reuse"].get("default"), "false")
         self.assertEqual(action["inputs"]["publish_only"].get("default"), "false")
 
+    def test_a_recipe_supplied_patch_step_is_rendered_and_run(self):
+        # The step's existence used to be decided by patches/ and derived increments alone, so
+        # a recipe that brought its own commands/patch rendered the script and then never ran
+        # it: no error, and the build went ahead on unpatched sources.
+        recipe = self.repo.add_recipe("demo", "1.0.0")
+        (recipe / "commands").mkdir(exist_ok=True)
+        (recipe / "commands" / "patch").write_text("echo own-patch-step\n", encoding="utf-8")
+        rendered, scripts = self.render("demo", "1.0.0")
+        action = yaml.safe_load(rendered)
+        names = [step.get("name") for step in action["runs"]["steps"]]
+        self.assertIn("apply patches", names)
+        self.assertIn("own-patch-step", scripts["patch"])
+
     def test_publish_only_refuses_to_run_without_a_cached_tree(self):
         # Publishing a workspace that was never restored would ship a wrong package,
         # so the combination fails loudly instead of publishing whatever is there.

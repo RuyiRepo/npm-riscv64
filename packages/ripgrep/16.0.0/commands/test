@@ -1,0 +1,28 @@
+#!/bin/bash
+# Runs the built binary in the riscv64 image and searches a real file.
+set -euo pipefail
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
+RG="$OUT_DIR/bin/rg"
+test -x "$RG" || { echo "ERROR: no binary at $RG" >&2; exit 1; }
+"$RG" --version | head -2
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+printf 'alpha\nbeta\nriscv64\n' > "$workdir/sample.txt"
+out="$("$RG" -n riscv64 "$workdir/sample.txt")"
+echo "  $out"
+case "$out" in
+  *riscv64*) ;;
+  *) echo "ERROR: ripgrep did not find the match" >&2; exit 1 ;;
+esac
+"$RG" --files "$workdir" | head -3
+echo "[test] ok"

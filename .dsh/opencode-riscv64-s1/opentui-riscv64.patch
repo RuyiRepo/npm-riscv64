@@ -1,0 +1,50 @@
+diff --git a/packages/native/build.zig b/packages/native/build.zig
+index 46632f5..c5fa129 100644
+--- a/packages/native/build.zig
++++ b/packages/native/build.zig
+@@ -14,6 +14,7 @@ const SupportedTarget = struct {
+ const SUPPORTED_TARGETS = [_]SupportedTarget{
+     .{ .zig_target = "x86_64-linux-gnu.2.17", .output_name = "x86_64-linux", .description = "Linux x86_64" },
+     .{ .zig_target = "aarch64-linux-gnu.2.17", .output_name = "aarch64-linux", .description = "Linux aarch64" },
++    .{ .zig_target = "riscv64-linux-gnu.2.27", .output_name = "riscv64-linux", .description = "Linux riscv64" },
+     .{ .zig_target = "x86_64-linux-musl", .output_name = "x86_64-linux-musl", .description = "Linux x86_64 (musl)" },
+     .{ .zig_target = "aarch64-linux-musl", .output_name = "aarch64-linux-musl", .description = "Linux aarch64 (musl)" },
+     .{ .zig_target = "x86_64-macos.13.0", .output_name = "x86_64-macos", .description = "macOS x86_64 (Intel)" },
+@@ -370,6 +371,7 @@ fn ffmpegTargetName(b: *std.Build, target: std.Build.ResolvedTarget) ?[]const u8
+     const arch = switch (target.result.cpu.arch) {
+         .x86_64 => "x86_64",
+         .aarch64 => "aarch64",
++        .riscv64 => "riscv64",
+         else => return null,
+     };
+     const platform = switch (target.result.os.tag) {
+diff --git a/packages/native/scripts/build-ffmpeg.ts b/packages/native/scripts/build-ffmpeg.ts
+index 24fccc9..e0daae4 100644
+--- a/packages/native/scripts/build-ffmpeg.ts
++++ b/packages/native/scripts/build-ffmpeg.ts
+@@ -44,13 +44,14 @@ interface Target {
+   // Matches the output names in build.zig.
+   name: string
+   zig: string
+-  arch: "x86_64" | "aarch64"
++  arch: "x86_64" | "aarch64" | "riscv64"
+   os: "darwin" | "linux" | "mingw32"
+ }
+ 
+ const targets: Target[] = [
+   { name: "x86_64-linux", zig: "x86_64-linux-gnu.2.17", arch: "x86_64", os: "linux" },
+   { name: "aarch64-linux", zig: "aarch64-linux-gnu.2.17", arch: "aarch64", os: "linux" },
++  { name: "riscv64-linux", zig: "riscv64-linux-gnu.2.27", arch: "riscv64", os: "linux" },
+   { name: "x86_64-linux-musl", zig: "x86_64-linux-musl", arch: "x86_64", os: "linux" },
+   { name: "aarch64-linux-musl", zig: "aarch64-linux-musl", arch: "aarch64", os: "linux" },
+   { name: "x86_64-macos", zig: "x86_64-macos", arch: "x86_64", os: "darwin" },
+@@ -222,7 +223,8 @@ function buildTarget(target: Target): void {
+     `--cc=${cc}`,
+     "--ar=zig ar",
+     "--ranlib=zig ranlib",
+-    `--arch=${target.arch}`,
++    // FFmpeg names the 64-bit RISC-V architecture "riscv" and detects the width itself.
++    `--arch=${target.arch === "riscv64" ? "riscv" : target.arch}`,
+     `--target-os=${target.os}`,
+     `--extra-cflags=-Os -ffunction-sections -fdata-sections -fvisibility=hidden -I${join(prefix, "include")}`,
+     `--extra-ldflags=-L${join(prefix, "lib")}`,
