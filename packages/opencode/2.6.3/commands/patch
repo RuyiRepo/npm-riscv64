@@ -21,17 +21,18 @@
 set -euo pipefail
 # The step runs with the workspace mounted at the working directory and no RECIPE_DIR
 # exported, so both the root and the staged inputs come from there.
-REPO_ROOT="${REPO_ROOT:-$(pwd)}"
 
-# Resolve the two directory inputs once, before any `cd`: the rendered step exports them
-# relative ("src", "out"), and every later `cd` into the tree would otherwise redirect the
-# artifact to src/out/... (measured: the binary landed in src/out/bin and the test step
-# reported "no binary at out/bin/rg").
-ROOT="$(pwd)"
-SRC_DIR="${SRC_DIR:-src}"
-OUT_DIR="${OUT_DIR:-out}"
-case "$SRC_DIR" in /*) ;; *) SRC_DIR="$ROOT/$SRC_DIR" ;; esac
-case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
+# The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
+# workspace root: scripts/step_dirs.sh walks up to the root and makes both absolute.
+_step_root="$PWD"
+while [ "$_step_root" != "/" ] && [ ! -f "$_step_root/scripts/step_dirs.sh" ]; do
+  _step_root="$(cd "$_step_root/.." && pwd)"
+done
+if [ ! -f "$_step_root/scripts/step_dirs.sh" ]; then
+  echo "ERROR: no scripts/step_dirs.sh above $PWD" >&2
+  exit 1
+fi
+. "$_step_root/scripts/step_dirs.sh"
 # fetch stages the increment here: this step does not get RECIPE_DIR.
 PATCH_DIR="${PATCH_DIR:-$OUT_DIR/work}"
 
@@ -44,9 +45,9 @@ git apply --verbose "$PATCH_DIR/upstream/0001-riscv64-target.patch"
 # pair, an optionalDependency without a lock resolution is never installed, and the wrapper's
 # own dependency list has to name the platform package. See scripts/lock_patch.py.
 echo "[patch] reshaping bun.lock's lightningcss entries to the riscv64-capable republish"
-python3 "$REPO_ROOT/scripts/lock_patch.py" apply \
+python3 "$WORKSPACE/scripts/lock_patch.py" apply \
   --lock bun.lock --record "$OUT_DIR/work/lightningcss-lock.json" | sed 's/^/[patch] /'
-python3 "$REPO_ROOT/scripts/lock_patch.py" verify \
+python3 "$WORKSPACE/scripts/lock_patch.py" verify \
   --lock bun.lock --record "$OUT_DIR/work/lightningcss-lock.json" | sed 's/^/[patch] /'
 
 echo "[patch] adding the riscv64 PTY payload to packages/cli's dependencies"

@@ -69,6 +69,21 @@ def physical_harness_exports() -> set[str]:
     return names
 
 
+def _with_sourced_helpers(path: Path) -> str:
+    """Snippet text, plus any repo script it sources.
+
+    ``scripts/step_dirs.sh`` is what defines ``ROOT``, and what turns the relative
+    ``SRC_DIR``/``OUT_DIR`` into absolute paths, so a snippet that sources it does not
+    reference those names unset - the assignment lives in the helper.
+    """
+    text = uncommented(path.read_text(encoding="utf-8", errors="replace"))
+    for name in re.findall(r"^\s*\.\s+\"?\$[_A-Za-z]+/(scripts/[A-Za-z0-9_.-]+)\"?", text, re.MULTILINE):
+        helper_path = REPO_ROOT / name
+        if helper_path.is_file():
+            text += "\n" + helper_path.read_text(encoding="utf-8", errors="replace")
+    return uncommented(text)
+
+
 def exported_by_step() -> dict[str, set[str]]:
     """Map each template step name to the variables its container is given."""
     found: dict[str, set[str]] = {}
@@ -93,6 +108,11 @@ def safe_reference(operator: str) -> bool:
 
 _SINGLE_QUOTED = re.compile(r"'[^']*'")
 _ALL_CAPS = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def uncommented(text: str) -> str:
+    """Drop whole-line comments, which talk about variables instead of reading them."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
 def unsafe_references(text: str, provided: set[str]) -> list[str]:
@@ -165,7 +185,7 @@ class StepEnvTests(unittest.TestCase):
                 provided |= exported.get(name, set())
             if not provided:
                 self.fail(f"template exports nothing for step {names}; update STEP_NAMES or the template")
-            for problem in unsafe_references(path.read_text(encoding="utf-8", errors="replace"), provided):
+            for problem in unsafe_references(_with_sourced_helpers(path), provided):
                 offences.append(f"{path.relative_to(REPO_ROOT)}: {problem}")
         self.assertEqual(offences, [], "these variables are not exported to the step and have no default")
 
@@ -193,19 +213,48 @@ class StepScriptShapeTests(unittest.TestCase):
     ``cd``, which is what ``PRELUDE`` recognises.
     """
 
-    PRELUDE = 'case "$OUT_DIR" in /*)'
+    PRELUDE = "scripts/step_dirs.sh"
 
-    def test_a_step_that_cds_resolves_its_directories_first(self) -> None:
+    def test_a_step_resolves_its_directories_through_step_dirs(self) -> None:
+        """Every step sees a different working directory, so relative is never safe.
+
+        The action runs fetch and the patch step from the workspace root but build and test
+        from the source tree (``-w /w/{{src.dir}}``), and it exports ``SRC_DIR=src`` /
+        ``OUT_DIR=out`` relative to the root. Reading them as relative to ``$PWD`` produced
+        ``cd: /w/src/src: No such file or directory`` in all six native recipes and
+        ``binding.gyp not found (cwd: /w/src/src)`` in the watcher one.
+        """
+        # Which steps the template gives a non-root workdir: that is the contract, not a list
+        # kept by hand here.
+        stranded: set[str] = set()
+        for template in sorted(TEMPLATES.glob("*.yml")):
+            text = template.read_text(encoding="utf-8")
+            steps = list(_STEP.finditer(text))
+            for index, match in enumerate(steps):
+                end = steps[index + 1].start() if index + 1 < len(steps) else len(text)
+                if re.search(r'-w "/w/\{\{', text[match.end() : end]):
+                    for name in STEP_NAMES.get(match.group(1).strip(), ()):
+                        stranded.add(name)
+        self.assertTrue(stranded, "no template step runs outside the workspace root any more")
+
         offenders = []
         for path in recipe_commands():
+            if path.name not in stranded:
+                continue
             text = path.read_text(encoding="utf-8", errors="replace")
-            if not re.search(r"^cd ", text, re.MULTILINE):
-                continue
-            if "$OUT_DIR" not in text:
-                continue
+            if "$SRC_DIR" not in text and "$OUT_DIR" not in text:
+                continue  # derives everything from $PWD, which is the tree here
             if self.PRELUDE not in text:
                 offenders.append(str(path.relative_to(REPO_ROOT)))
-        self.assertEqual(offenders, [], 'resolve SRC_DIR/OUT_DIR before `cd` (see tests/test_step_env.py)')
+        self.assertEqual(offenders, [], "source scripts/step_dirs.sh: this step does not start at the root")
+
+    def test_no_step_assumes_it_runs_from_the_workspace_root(self) -> None:
+        offenders = []
+        for path in recipe_commands():
+            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if re.search(r'"\$\(pwd\)/scripts/|"\$PWD/scripts/', line):
+                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{number}")
+        self.assertEqual(offenders, [], "scripts/ is under $ROOT, not necessarily under $PWD")
 
     def test_no_step_uses_a_tool_the_images_do_not_ship(self) -> None:
         # xxd sits in vim-common; the riscv64 image has none, so a digest check written with

@@ -280,17 +280,23 @@ Every step also gets `RISCV_VARIANT` / `RISCV_LIBC`, `HOME=/w/.container-home` a
 `npm_config_*`, runs with the workspace as its working directory, and runs under whatever
 `set -u` discipline the snippet chooses. Four consequences, each measured on a real run:
 
-* **`SRC_DIR` and `OUT_DIR` are relative** (`src`, `out`). A snippet that enters the
-  source tree and then writes to `$OUT_DIR` puts the artifact in `src/out` - the build
-  "succeeds" and the test step then reports `no binary at out/bin/rg`. Resolve both to
-  absolute paths once, before any `cd`:
+* **The working directory differs per step, and the artifact root is the source tree.**
+  `fetch` and the patch step start at the workspace root, but `build` and `test` start
+  *inside* the source tree (`-w /w/{{src.dir}}`). Meanwhile the publisher resolves every
+  artifact under the tree (§6.1: `dir: out/x` is read as `src/out/x`), which is exactly
+  `$PWD/out` for a build step. So there is one right answer, and it is the same from
+  anywhere - source the shared resolver instead of deriving it:
 
   ```sh
-  ROOT="$(pwd)"
-  SRC_DIR="${SRC_DIR:-src}"; OUT_DIR="${OUT_DIR:-out}"
-  case "$SRC_DIR" in /*) ;; *) SRC_DIR="$ROOT/$SRC_DIR" ;; esac
-  case "$OUT_DIR" in /*) ;; *) OUT_DIR="$ROOT/$OUT_DIR" ;; esac
+  . "$WORKSPACE/scripts/step_dirs.sh"     # sets WORKSPACE, SRC_DIR, OUT_DIR (absolute)
   ```
+
+  Reading the relative `src` as relative to `$PWD` gives `/w/src/src`: measured as
+  `cd: /w/src/src: No such file or directory` in every native recipe and as
+  `binding.gyp not found (cwd: /w/src/src)` in the watcher one. `scripts/step_dirs.sh`
+  finds the workspace root by walking to the **outermost** directory that holds
+  `packages/` and `scripts/` - the nearest match is not enough, because upstream
+  monorepos (fff-bun) ship a `packages/` and a `scripts/` of their own.
 
 * **The images do not carry every tool.** No `xxd` (use `od -An -v -tx1`), no `bun`
   (stage one with `scripts/riscv64_bun.sh`, which pins the digest), `node-gyp` is the
