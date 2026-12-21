@@ -744,6 +744,37 @@ Two rules follow, and they are what a new consumer recipe has to honour:
    actually load on riscv64, the lockfile needs that package's resolution as well as the
    wrapper's dependency list.
 
+### 6.8 A payload binary has to survive being copied
+
+Upstream launchers do not run the platform package's binary in place. `@opencode/cli`'s
+`postinstall.mjs` resolves `@opencode/cli-linux-<arch>` by name suffix, **copies** (hardlinks,
+falling back to a copy) its `bin/opencode` to the wrapper's `bin/opencode.exe`, and then runs
+that copy with `--version`. If the copy fails to start, it falls back to installing the
+platform package from the registry and finally throws `Failed to install OpenCode`.
+
+That makes self-containment part of the payload contract, and it is easy to lose without
+noticing locally, because running the binary *in its own package* exercises a different
+`$ORIGIN`:
+
+| build | `NEEDED` | payload | runs in place | runs after the wrapper copies it |
+| --- | --- | --- | --- | --- |
+| upstream `@opencode/cli-linux-x64@2.6.3` | libc, libm | `bin/` only, ICU linked statically | yes | yes |
+| this repository's riscv64 build | + `libicui18n.so.74`, `libicuuc.so.74` | `bin/` + `lib/` | yes | **fails**: `$ORIGIN/../lib` became `<wrapper>/lib`, which does not exist |
+
+The riscv64 bun port links ICU dynamically, so the fix cannot be in the binary's rpath alone:
+the wrapper has to carry the libraries as well (`out/wrapper/lib`, staged by
+`commands/build`), or its own `postinstall.mjs` would have to be patched - and the recipe's
+invariant is that the published JavaScript is byte-for-byte upstream's.
+
+Two gates keep this from recurring:
+
+* `commands/build` stages `lib/` into both the payload and the wrapper;
+* `commands/test` replays the install offline: a scratch `node_modules/@opencode/{cli,
+  cli-linux-riscv64}`, the two manifest edits the publish step applies, `node
+  postinstall.mjs`, then `bin/opencode.exe --version`. The physical check found this failure
+  first (exit 13) while every local step was green, because nothing ran the binary from the
+  path a user runs it from.
+
 ## 7. What the renderer generates
 
 ```bash

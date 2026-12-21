@@ -158,3 +158,33 @@ opencode test  exit=0   (serve 应答 HTTP；未内嵌 web UI，GET / -> 404)
 ```
 
 门禁：render 16 配方 0 失败、mirrors 0、patches 0、687 单测全绿。
+
+## 8. 硬件验证：wrapper 的 postinstall 拷走二进制之后起不来
+
+六件发布完、opencode 发布完，物理机装 `@opencode/cli@2.6.3` 在 install 步失败（exit 13）：
+
+```
+npm ERR! command sh -c node ./postinstall.mjs
+npm ERR! Failed to install OpenCode. Try manually installing "@opencode/cli-linux-riscv64".
+```
+
+本机 riscv64 镜像里 1:1 复现（npm 9.2.0，与 runner 同版本）。排查结论：**payload 装了，二进制也拷了，
+只是拷过去起不来**。
+
+- 上游 postinstall 解析到 `@opencode/cli-linux-riscv64`，把 `bin/opencode` 硬链/拷贝到 wrapper 的
+  `bin/opencode.exe`，再在那里跑 `--version`；起不来就回退到联网装平台包，最后抛上面那句。
+- 上游 x64 的 payload 只有 `bin/`，ICU 是**静态**链进去的（`readelf -d`：只有 libc/libm/libpthread）。
+  我们的 riscv64 二进制是**动态**链 ICU 的（`NEEDED: libicui18n.so.74, libicuuc.so.74`），
+  rpath `$ORIGIN/../lib:$ORIGIN/lib`。在 payload 里就地跑没问题（`payload/lib` 在），
+  但被拷到 `<wrapper>/bin/opencode.exe` 之后 `../lib` 指向 `<wrapper>/lib` —— 不存在。
+
+修法：build 把 `out/bun/lib` 里的三个 ICU 库同时铺进 **payload 和 wrapper**（`out/wrapper/lib`），
+保持"发布的 JavaScript 与上游逐字节相同"这条不变量（不改 postinstall.mjs）。
+代价是 wrapper 从 3.4KB 变成 ~35MB —— 只在 riscv64 上，且换来上游 launcher 原样可用。
+
+更重要的是补上了 CI 的盲区：**test 步骤现在离线重放整个安装**——搭一个
+`node_modules/@opencode/{cli,cli-linux-riscv64}`，套上 publish 会加的两处 manifest 改动，
+跑 `node postinstall.mjs`，再执行 `bin/opencode.exe --version`。之前这个洞是硬件验证最先发现的，
+因为本地所有步骤跑的都是"二进制在它自己包里"的路径。
+
+规则已写进 `docs/recipe-spec.md` §6.8（payload 自包含 = 可被拷贝的契约）。
