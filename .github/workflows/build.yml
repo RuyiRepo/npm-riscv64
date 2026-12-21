@@ -19,6 +19,14 @@ on:
         description: "Publish every recipe from the cached build tree (no rebuild)"
         type: boolean
         default: false
+      # The other manual lever: build these recipes even though nothing in them changed.
+      # Needed when one recipe's build consumes packages an earlier run published - the
+      # pipeline orders nothing between recipes, so `opencode` runs after the six payload
+      # recipes it embeds, named here on a second run.
+      packages:
+        description: "Recipes to build by hand: opencode, @opencode/pty@0.6.1 (comma-separated)"
+        type: string
+        default: ""
       # Rehearsals for the npm wiring (D43): each drill blocks one registry host and the
       # run proves which one the build actually needs. They are two runs on purpose - one
       # cannot show both that dependencies stay inside the network and that the baseline
@@ -69,6 +77,7 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           BEFORE_SHA: ${{ github.event.before }}
           REPUBLISH: ${{ inputs.republish || 'false' }}
+          BUILD_PACKAGES: ${{ inputs.packages || '' }}
           # Read here as well as in the publish job's `if:`, so the run can say *why*
           # publishing is not part of it instead of leaving a silent skipped job.
           SKIP_PUBLISH: ${{ vars.SKIP_PUBLISH }}

@@ -137,6 +137,43 @@ class DetectTests(unittest.TestCase):
             "problems": dt.verify_recipes(targets),
         }
 
+    def test_a_manual_run_can_name_recipes_that_nothing_changed(self):
+        """The gap the change detection cannot see: a build that needs an earlier run's output.
+
+        `packages/opencode` installs the six platform packages it embeds, so it can only
+        build after a previous run published them - and on that second run nothing in the
+        repository has changed, so nothing would be detected.
+        """
+        empty = dt.merge([], [])
+        self.assertEqual(empty, [])
+        os.environ["BUILD_PACKAGES"] = "@scope/demo@2.0.0"
+        self.addCleanup(os.environ.pop, "BUILD_PACKAGES", None)
+        forced, error = dt.forced_targets(str(self.packages), "workflow_dispatch")
+        self.assertIsNone(error)
+        self.assertEqual([(t.pkg, t.ver) for t in forced], [("@scope/demo", "2.0.0")])
+        self.assertEqual([t.mode for t in forced], ["build"])
+
+    def test_naming_a_recipe_without_a_version_takes_every_version(self):
+        os.environ["BUILD_PACKAGES"] = "plain"
+        self.addCleanup(os.environ.pop, "BUILD_PACKAGES", None)
+        forced, error = dt.forced_targets(str(self.packages), "workflow_dispatch")
+        self.assertIsNone(error)
+        self.assertEqual(sorted((t.pkg, t.ver) for t in forced), [("plain", "1.0.0"), ("plain", "1.1.0")])
+
+    def test_an_unknown_recipe_is_an_error_not_a_silent_no_op(self):
+        os.environ["BUILD_PACKAGES"] = "nope"
+        self.addCleanup(os.environ.pop, "BUILD_PACKAGES", None)
+        forced, error = dt.forced_targets(str(self.packages), "workflow_dispatch")
+        self.assertEqual(forced, [])
+        self.assertIn("matches no recipe", error)
+
+    def test_naming_recipes_is_refused_outside_a_manual_run(self):
+        os.environ["BUILD_PACKAGES"] = "plain"
+        self.addCleanup(os.environ.pop, "BUILD_PACKAGES", None)
+        forced, error = dt.forced_targets(str(self.packages), "push")
+        self.assertEqual(forced, [])
+        self.assertIn("workflow_dispatch", error)
+
     def test_version_change_selects_one_target(self):
         self.repo.write("packages/plain/1.0.0/commands/build", "echo changed\n")
         result = self.run_detect()

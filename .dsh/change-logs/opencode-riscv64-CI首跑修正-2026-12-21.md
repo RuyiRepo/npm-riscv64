@@ -74,3 +74,46 @@ postinstall 就要解析它自己的平台包，所以**六个原生件必须先
 2. opencode 的 build/test 需要在 S4 发布六个载荷之后再验证一次。
 3. 三个新门禁已加进 `tests/test_step_env.py`：环境变量白名单（从模板读，不手写）、`cd` 前必须绝对化目录、
    禁用 `xxd`。
+
+## 5. 第二、三次 CI 运行：步骤的**工作目录**与产物根
+
+第一次修完之后 CI 仍然在四个配方上挂在路径：`cd: /w/src/src: No such file or directory`
+（bun-pty / iroh / fff-bun / opencode-pty）与 `binding.gyp not found (cwd: /w/src/src)`
+（watcher）。根因是我先前的重放用了错的容器工作目录 —— action 并不是所有步骤都在 `/w` 跑：
+
+| 步骤 | 工作目录（模板） |
+| --- | --- |
+| `fetch upstream source` | `/w` |
+| `apply patches` | `/w` |
+| `build` / `test` / covered test | `/w/{{src.dir}}/{{upstream.subdir}}` → `/w/src` |
+
+而 `SRC_DIR=src`、`OUT_DIR=out` 是**相对工作区根**的；同时发布侧把产物解析在源码树之下
+（§6.1：`dir: out/x` 读作 `src/out/x`，codex 的 `ROOT="$PWD"; VENDOR="$ROOT/out/..."` 一直是这么做的）。
+所以正确答案只有一个，且从任何目录都相同。
+
+新增 `scripts/step_dirs.sh`：向上找到**最外层**同时含 `packages/` 与 `scripts/` 的目录作为工作区根
+（最近的匹配不行 —— fff-bun 自己的 monorepo 就有 `packages/` 与 `scripts/`，第一次实现因此把工作区
+判成 `/w/src`，又回到 `/w/src/src`），令 `SRC_DIR=<root>/src`、`OUT_DIR=$SRC_DIR/out`。七个配方的
+15 个片段全部改为 source 它。
+
+两个目录 bug 现在由**可执行**测试钉住：`tests/test_step_dirs.py` 构造真实布局（根、树内、嵌套上游
+monorepo、绝对路径覆盖、无工作区）并运行脚本；`tests/test_step_env.py` 从模板读「哪些步骤不在根目录」
+的合约，读 `SRC_DIR`/`OUT_DIR` 的 build/test 片段必须 source 解析器，整行注释里提到变量不算引用。
+
+用真实工作目录重放（fetch 在 /w，build/test 在 /w/src）：六个原生件 fetch → build → test 全绿，
+产物落在 `src/out/...`（发布侧要找的地方）。
+
+## 6. 排序：opencode 必须在前六项**发布**之后
+
+opencode 的 `bun install` 要解析 `@opencode/pty` 的 `optionalDependencies`，所以六个载荷必须**已发布**，
+而不只是已构建（本机重放：`Cannot find module '@opencode/pty-linux-riscv64-gnu/bin/opencode-pty'`）。
+流水线里 `build` 与 `publish` 都是矩阵、配方之间不排序，所以单次运行无法满足这个依赖。
+
+按决策采用「手动两段」，并补上缺的那一半：`workflow_dispatch` 新增 `packages` 输入
+（`BUILD_PACKAGES`，`pkg` 或 `pkg@ver`，支持 scope）。第二次运行时改动集为空、变更检测什么都不会选中，
+所以由操作者点名要构建/发布的配方 —— 这既是补上触发手段，也不引入一个流水线并不建模的排序概念。
+文档写在 `docs/recipe-spec.md` §3.1 与 §8.1，`tests/test_detect.py` 覆盖点名、scope 解析、未知配方报错、
+非手动运行拒绝。
+
+S4 的具体顺序：① 跑一次，六个原生件 build/test/publish；② `workflow_dispatch` 且 `packages=opencode`，
+opencode 的 fetch 才能取到载荷并完成 build/test/publish。

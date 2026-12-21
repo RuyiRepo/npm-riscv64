@@ -319,6 +319,20 @@ A consumer recipe whose payloads are themselves published packages cannot fetch 
 before they exist, so the publish order is part of the recipe: `packages/opencode` names the
 recipe that publishes each missing payload and stops, rather than failing inside `tar`.
 
+The pipeline orders nothing **between** recipes: `build` and `publish` are matrices that run
+the detected recipes concurrently, so there is no way for a PR that adds both a payload recipe
+and the consumer to satisfy that dependency in one run. The lever is the manual run: once the
+payloads are published, `workflow_dispatch` with
+
+```
+packages = opencode
+```
+
+builds, tests and publishes the named recipes even though nothing in them changed
+(`BUILD_PACKAGES`; `pkg` or `pkg@ver`, comma-separated, scopes included). That run is also
+allowed to publish - naming recipes is as explicit a delivery request as `republish=true` -
+which is why the same lever drives both halves (§8.1).
+
 `tests/test_step_env.py` reads the contract out of the templates (not out of this table)
 and fails on a snippet that requires a variable the step does not export, that writes
 `$OUT_DIR` after a `cd` without resolving it, or that calls `xxd`.
@@ -879,6 +893,13 @@ after every variant of a recipe, collects each variant's build tree, and publish
 detect → build (pkg@ver [glibc])  ↘
        → build (pkg@ver [musl])   → publish (pkg@ver)  → one action run, one registry write
 ```
+
+Both of those are matrices, so recipes are independent of each other within a run. Where a
+recipe cannot be - `packages/opencode` needs the six payload recipes published first (§3.1) -
+the dependency is satisfied by a second run: `workflow_dispatch` with `packages=` naming the
+consumer. Change detection legitimately sees nothing to do on that run (the commit is the
+same one), and refusing to build is the right answer for every other recipe, so the operator
+names what to build rather than asking the pipeline to guess an order it does not model.
 
 * the build job never publishes; it uploads its artifact *and* its tree, cache hit or not
   (the publish job needs this run's copy);

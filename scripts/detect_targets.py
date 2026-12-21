@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import re
 import sys
 from pathlib import Path
 
@@ -150,6 +151,36 @@ def path_rules(
 
     candidates = rl.enumerate_targets(root) if global_inputs else []
     return [selected[key] for key in sorted(selected)], candidates, self_check
+
+
+def forced_targets(root: str, event: str) -> tuple[list[rl.Target], str | None]:
+    """Recipes named by hand on a manual run (``BUILD_PACKAGES=pkg[@ver],...``).
+
+    The one gap the change detection cannot cover: a recipe whose build consumes packages
+    that an *earlier* run published. Nothing in this repository changed, so nothing is
+    detected, and the recipe would never run - `packages/opencode` is the case, because its
+    ``bun install`` resolves the six platform packages it embeds.
+    """
+    spec = os.environ.get("BUILD_PACKAGES", "").strip()
+    if not spec:
+        return [], None
+    if event != "workflow_dispatch":
+        return [], "packages= only makes sense on a manual run (workflow_dispatch)"
+    wanted = [part.strip() for part in spec.split(",") if part.strip()]
+    available = rl.enumerate_targets(Path(root))
+    chosen: list[rl.Target] = []
+    for item in wanted:
+        # Split on the last "@" only when what follows looks like a version: the package
+        # names in this repository include the scope, which also starts with "@"
+        # (@opencode/pty@0.6.1, @scope/demo).
+        match = re.fullmatch(r"(.+?)@(\d[^@]*)", item)
+        pkg, ver = (match.group(1), match.group(2)) if match else (item, "")
+        matches = [t for t in available if t.pkg == pkg and (not ver or t.ver == ver)]
+        if not matches:
+            known = ", ".join(sorted({f"{t.pkg}@{t.ver}" for t in available}))
+            return [], f"packages={item!r} matches no recipe; known: {known}"
+        chosen.extend(rl.Target(pkg=t.pkg, ver=t.ver, path=t.path) for t in matches)
+    return chosen, None
 
 
 def merge(*groups: list[rl.Target]) -> list[rl.Target]:
@@ -450,6 +481,11 @@ def main(cwd: Path | None = None) -> int:
 
     explicit, candidates, self_check = path_rules(root, changed, template_path, rebuild_all)
 
+    forced, force_error = forced_targets(root, event)
+    if force_error:
+        print(f"error: {force_error}", file=sys.stderr)
+        return 1
+
     republish = os.environ.get("REPUBLISH", "").lower() in ("1", "true", "yes")
     if republish and event == "workflow_dispatch":
         # Every recipe, publish only: no build input changed, the cache holds the trees.
@@ -467,6 +503,16 @@ def main(cwd: Path | None = None) -> int:
         candidates = []
     else:
         targets = merge(explicit, candidates)
+    if forced:
+        # A manual run can name recipes outright. This is how a recipe whose build needs
+        # packages that were only published by an *earlier* run gets built: the pipeline
+        # has no ordering between recipes, so the operator runs the pieces first and then
+        # asks for the consumer by name.
+        print(
+            f"# forced by hand: {', '.join(sorted(f'{t.pkg}@{t.ver}' for t in forced))}",
+            file=sys.stderr,
+        )
+        targets = merge(forced, targets)
     if not republish and candidates and any(path.startswith("docker/") for path in changed):
         # The toolchain itself changed. Its effect reaches the key through the image id,
         # which is only known after the image is rebuilt, so nothing here can be narrowed
@@ -493,7 +539,11 @@ def main(cwd: Path | None = None) -> int:
             # run even when its artifact would be identical.
             targets = merge(explicit, narrowed)
 
-    publish_allowed = event == "push" or (event == "workflow_dispatch" and republish)
+    # A dispatch that names recipes is an explicit delivery request, same as republish: the
+    # operator asked for these packages, on a branch they control, with the token in place.
+    publish_allowed = event == "push" or (
+        event == "workflow_dispatch" and (republish or forced)
+    )
     if not publish_allowed:
         dropped = [target for target in targets if target.mode == "publish"]
         if dropped:
@@ -540,7 +590,10 @@ def main(cwd: Path | None = None) -> int:
         if os.environ.get("SKIP_PUBLISH", "").lower() in ("1", "true", "yes"):
             reason = "SKIP_PUBLISH is set in the repository variables"
         elif event == "workflow_dispatch":
-            reason = "a manual run publishes only with republish=true; a push to the default branch publishes too"
+            reason = (
+                "a manual run publishes only with republish=true or with packages= named; "
+                "a push to the default branch publishes too"
+            )
         else:
             reason = "publishing follows the merge onto the default branch, never a pull request (D5)"
         print(
