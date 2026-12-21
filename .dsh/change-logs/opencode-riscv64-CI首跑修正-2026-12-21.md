@@ -117,3 +117,44 @@ opencode 的 `bun install` 要解析 `@opencode/pty` 的 `optionalDependencies`�
 
 S4 的具体顺序：① 跑一次，六个原生件 build/test/publish；② `workflow_dispatch` 且 `packages=opencode`，
 opencode 的 fetch 才能取到载荷并完成 build/test/publish。
+
+## 7. 四个原生件 + 六件发布之后：opencode 的 lockfile 与编译目录
+
+前六项发布完成后跑 `packages=opencode`，fetch 立刻暴露三处问题，都不是"再改一行就好"：
+
+**a. 只记录了 lightningcss，其余四个被重发过的包没有记录。** `bun install` 一次报三个
+`Integrity check failed for tarball: @opencode/pty / @parcel/watcher / bun-pty` —— 这个仓库重发的
+每个包都与上游字节不同，consumer 的 lockfile 都要按发布件重写。现在 fetch 逐个 `record`（每个包一个
+`out/work/lock-<slug>.json`），patch 用 glob 全部 `apply` 再全部 `verify`，加一个包不用改第二处。
+
+**b. scoped 包的 tarball URL 文件名不带 scope。** `lock_patch.py` 用完整包名拼文件名，
+`.../@opencode/pty-linux-riscv64-gnu/-/@opencode/pty-linux-riscv64-gnu-0.6.1.tgz` 直接 404。
+改为 `tarball_url()`（`name.split("/")[-1]`），并有测试钉住两种拼法。
+
+**c. 平台包的 resolution 插错了位置。** 旧实现找"看起来像同级条目"的行插入，结果插进了 workspace 的
+`dependencies` 映射里，bun 报 `error: Expected a string / InvalidLockfile`，然后 **忽略 lockfile 从零
+解析并装成功了** —— 所有 integrity 校验静默通过，看着是绿的却在证明空气。现在固定插到顶层
+`"packages": {` 之后，并且 build 步骤加了两个硬检查：install 日志里出现
+`Ignoring lockfile`/`InvalidLockfile` 就失败；install 之后再跑一遍 `verify`（bun 会因为 patch 往
+`packages/cli` 加了依赖而合法地重写 lockfile，所以不能比对文件本身）。
+
+另外两处编译期问题：
+
+**d. `--outdir` 不能给 `$OUT_DIR`。** `script/build.ts` 编译前 `rm -rf` 掉 outdir，等于把暂存的
+bun/payloads/wrapper 一起删了（`ENOENT: /w/src/out/bun/bin/bun ... failed to write compiled
+executable`）。改为编译进 `$OUT_DIR/.stage`，再 `mv` 到 `.stat` 指的 `out/cli-linux-riscv64`。
+
+**e. `--outdir` 也不能带 target 名。** 脚本自己会拼 `<outdir>/<name>/bin/<binary>`，所以
+`--outdir=$OUT_DIR/cli-linux-riscv64` 会得到 `.../cli-linux-riscv64/cli-linux-riscv64/`（S3 时期的
+写法一直带着这个双名，只是从未在真实 `.stat` 产物路径上验证过）。
+
+修完后在本机 riscv64 镜像里整条链跑通：
+
+```
+opencode fetch exit=0   (599M，六个载荷 + 六份 lock 记录)
+opencode patch exit=0   (增量干净应用 + lockfile 六份记录 apply/verify)
+opencode build exit=0   (226M，ELF 64-bit UCB RISC-V，GNU/Linux 解释器)
+opencode test  exit=0   (serve 应答 HTTP；未内嵌 web UI，GET / -> 404)
+```
+
+门禁：render 16 配方 0 失败、mirrors 0、patches 0、687 单测全绿。

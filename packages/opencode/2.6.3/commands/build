@@ -41,12 +41,40 @@ echo "[build] installing dependencies"
 cd "$SRC_DIR"
 # The registry comes from the generated .npmrc (RUYI_NPM_DEPENDENCIES), never a literal
 # here: the group is the only registry that carries the riscv64 platform packages.
-"$BUN" install --no-progress || {
-  echo "ERROR: bun install failed; see the log above. The lightningcss digest mismatch is" >&2
-  echo "  handled by commands/patch - if that step was skipped, the lockfile still points" >&2
-  echo "  at this registry's own build of it." >&2
+# The install has to *use* the reshaped lockfile. bun does not fail when it cannot parse one:
+# it prints "Ignoring lockfile", resolves everything from scratch and installs happily - with
+# the wrong bytes and no integrity check to notice. Both symptoms are checked here.
+lock_before="$(sha256sum bun.lock | cut -d' ' -f1)"
+install_log="$OUT_DIR/install.log"
+if ! "$BUN" install --no-progress > "$install_log" 2>&1; then
+  tail -40 "$install_log" >&2
+  echo "ERROR: bun install failed; see the log above. An integrity mismatch means the" >&2
+  echo "  lockfile still points at upstream's bytes - commands/patch reshapes it from the" >&2
+  echo "  records commands/fetch writes, so a skipped patch step leaves it wrong." >&2
   exit 1
-}
+fi
+tail -5 "$install_log"
+if grep -q "Ignoring lockfile\|InvalidLockfile" "$install_log"; then
+  grep -n "error\|InvalidLockfile" "$install_log" | head -5 >&2
+  echo "ERROR: bun refused bun.lock and resolved from scratch instead of installing what" >&2
+  echo "  this recipe pinned. Fix the lockfile the shape of commands/patch writes." >&2
+  exit 1
+fi
+# bun legitimately rewrites bun.lock here - the patch step added a dependency to
+# packages/cli/package.json, so the lock is reconciled with it. What must survive is the
+# reshaping itself, so the records are verified again after the install rather than the file
+# being compared against itself.
+shopt -s nullglob
+records=("$OUT_DIR"/work/lock-*.json)
+shopt -u nullglob
+[ "${#records[@]}" -gt 0 ] || { echo "ERROR: no lockfile records in $OUT_DIR/work" >&2; exit 1; }
+for record in "${records[@]}"; do
+  python3 "$WORKSPACE/scripts/lock_patch.py" verify --lock bun.lock --record "$record" \
+    | sed "s/^/[build] $(basename "$record" .json): /"
+done
+if [ "$(sha256sum bun.lock | cut -d' ' -f1)" != "$lock_before" ]; then
+  echo "[build] bun reconciled bun.lock with the workspace (expected after the patch step)"
+fi
 
 echo "[build] staging the platform payloads into the installed tree"
 # The installed tree is bun's isolated layout: real packages under node_modules/.bun,
@@ -116,15 +144,29 @@ if [ -n "${OPENCODE_WEB_DIR:-}" ]; then
   WEB_FLAG=""
 fi
 
+# script/build.ts deletes its --outdir before compiling and then writes <outdir>/<target>/...,
+# so it cannot be handed $OUT_DIR: that would take the staged bun, payloads and wrapper with
+# it (measured: "ENOENT: /w/src/out/bun/bin/bun ... failed to write compiled executable").
+# It compiles into a staging directory, which is then moved to where .stat points.
+STAGE="$OUT_DIR/.stage"
+rm -rf "$STAGE"
 echo "[build] compiling (this is the slow part: ~11 min under qemu)"
 cd packages/cli
 OPENCODE_TARGET=linux-riscv64 \
 OPENCODE_VERSION="$VERSION" \
 OPENCODE_CHANNEL=latest \
 OPENCODE_WEB_DIR="${OPENCODE_WEB_DIR:-}" \
-  "$BUN" run script/build.ts --skip-install $WEB_FLAG --outdir="$OUT_DIR/cli-linux-riscv64"
+  "$BUN" run script/build.ts --skip-install $WEB_FLAG --outdir="$STAGE"
 
 cd "$SRC_DIR"
+test -d "$STAGE/cli-linux-riscv64" || {
+  echo "ERROR: the build wrote nothing to $STAGE/cli-linux-riscv64" >&2
+  ls -la "$STAGE" >&2 2>/dev/null || true
+  exit 1
+}
+rm -rf "$OUT_DIR/cli-linux-riscv64"
+mv "$STAGE/cli-linux-riscv64" "$OUT_DIR/cli-linux-riscv64"
+rm -rf "$STAGE"
 test -x "$OUT_DIR/cli-linux-riscv64/bin/opencode" || {
   echo "ERROR: the build produced no binary at $OUT_DIR/cli-linux-riscv64/bin/opencode" >&2
   exit 1

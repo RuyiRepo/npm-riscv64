@@ -717,6 +717,26 @@ step (`packages/opencode/2.6.3/commands/{fetch,patch}`). `tests/test_lock_patch.
 three rules and also fails when a recipe rewrites `bun.lock` by hand instead of calling the
 tool, so a contributor who has not met these failures cannot reintroduce them.
 
+Three things only a real install teaches, each paid for once:
+
+* **Record every republished package the consumer tree installs, not just the one that
+  failed first.** opencode's build reported three integrity failures (`@opencode/pty`,
+  `@parcel/watcher`, `bun-pty`) out of one `bun install`; if the recipe had recorded only
+  the first, the next run would have failed on the second.
+* **A scoped package's tarball keeps the scope out of the file name**
+  (`<registry>/@opencode/pty-linux-riscv64-gnu/-/pty-linux-riscv64-gnu-0.6.1.tgz`), so a
+  record built from the full name 404s.
+* **bun does not fail on a lockfile it cannot parse.** It prints `Ignoring lockfile`,
+  resolves from scratch, installs, and every integrity check silently passes - a run that
+  proves nothing while looking green. So the build step greps the install log for
+  `Ignoring lockfile`/`InvalidLockfile` and re-runs `verify` after the install, which is the
+  only statement that the pinned resolutions survived (bun legitimately rewrites the file
+  when the patch step adds a workspace dependency).
+
+A resolution inserted anywhere but the lockfile's top-level `"packages"` map has the same
+effect: a workspace `dependencies` map that merely looks like a sibling entry is not where
+arrays are allowed.
+
 Two rules follow, and they are what a new consumer recipe has to honour:
 
 1. **never** edit only one field of a pinned entry - url and integrity are a pair;

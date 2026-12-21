@@ -69,6 +69,33 @@ def record(*, integrate=True) -> dict:
     return {"package": "lightningcss", "version": "1.33.0", "registry": REGISTRY, "entries": entries}
 
 
+class TarballUrlTests(unittest.TestCase):
+    """The URL a record downloads from, which 404ed for the first scoped platform package.
+
+    npm keeps the scope in the path but not in the file name, so
+    "@opencode/pty-linux-riscv64-gnu" is served as ".../pty-linux-riscv64-gnu-0.6.1.tgz".
+    Spelling the full name there is a 404, and the fetch step died on it.
+    """
+
+    def test_an_unscoped_package(self) -> None:
+        self.assertEqual(
+            lock_patch.tarball_url("https://r.example/repo/npm-riscv-group/", "lightningcss", "1.33.0"),
+            "https://r.example/repo/npm-riscv-group/lightningcss/-/lightningcss-1.33.0.tgz",
+        )
+
+    def test_a_scoped_package_keeps_the_scope_out_of_the_file_name(self) -> None:
+        self.assertEqual(
+            lock_patch.tarball_url("https://r.example/repo/npm-riscv-group", "@opencode/pty", "0.6.1"),
+            "https://r.example/repo/npm-riscv-group/@opencode/pty/-/pty-0.6.1.tgz",
+        )
+        self.assertEqual(
+            lock_patch.tarball_url(
+                "https://r.example/repo/npm-riscv-group", "@opencode/pty-linux-riscv64-gnu", "0.6.1"
+            ),
+            "https://r.example/repo/npm-riscv-group/@opencode/pty-linux-riscv64-gnu/-/pty-linux-riscv64-gnu-0.6.1.tgz",
+        )
+
+
 class LockPatchTests(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
@@ -136,9 +163,47 @@ class LockPatchTests(unittest.TestCase):
         # Upstream's own platform entries survive.
         self.assertIn('"lightningcss-linux-x64-gnu": "1.33.0"', line)
 
-    def test_wrapper_without_platform_packages_is_refused(self) -> None:
-        with self.assertRaises(lock_patch.LockPatchError):
-            lock_patch.apply_record(str(self.lock), record(integrate=False))
+    def test_a_package_without_platform_packages_is_rewritten_and_nothing_else(self) -> None:
+        """bun-pty ships its cdylib inside its own tarball: no platform package to declare.
+
+        Its entry still needs the url and integrity of this project's republish, which is
+        what the build failed on: "Integrity check failed for tarball: bun-pty".
+        """
+        payload = record()
+        payload["entries"] = [entry for entry in payload["entries"] if entry["name"] == "lightningcss"]
+        steps = lock_patch.apply_record(str(self.lock), payload)
+        self.assertTrue(any("url + integrity" in step for step in steps), steps)
+        line = self.lightningcss_line()
+        self.assertIn(payload["entries"][0]["integrity"], line)
+        self.assertNotIn("riscv64", line)
+        self.assertEqual(lock_patch.verify_record(str(self.lock), payload), [])
+
+    def test_the_platform_resolution_lands_in_the_packages_map(self) -> None:
+        """A resolution inserted anywhere else makes bun reject the whole lockfile.
+
+        The first implementation looked for a line that starts like a sibling entry, which
+        matched a *workspace dependency* ("@parcel/watcher-linux-arm64-glibc": "2.5.1") and
+        wrote the four-element array into that map. bun then reported
+        "error: Expected a string / InvalidLockfile", ignored the lockfile, resolved from
+        scratch and passed the integrity check by never reading it.
+        """
+        lock = self.lock.read_text(encoding="utf-8")
+        lock = lock.replace(
+            '      "dependencies": {\n        "vite": "8.2.4",\n      },',
+            '      "dependencies": {\n        "vite": "8.2.4",\n'
+            '        "lightningcss-linux-x64-gnu": "1.33.0",\n      },',
+        )
+        self.lock.write_text(lock, encoding="utf-8")
+        lock_patch.apply_record(str(self.lock), record())
+        lines = self.lock.read_text(encoding="utf-8").splitlines()
+        packages = next(i for i, line in enumerate(lines) if line.rstrip() == '  "packages": {')
+        for name in ("lightningcss-linux-riscv64-gnu", "lightningcss-linux-riscv64-musl"):
+            index = next(i for i, line in enumerate(lines) if line.lstrip().startswith(f'"{name}": ['))
+            self.assertGreater(index, packages, f"{name} was inserted outside the packages map")
+        dependency_array = [
+            line for line in lines[:packages] if line.lstrip().startswith('"') and '": [' in line
+        ]
+        self.assertEqual(dependency_array, [], "a dependency map got an array value")
 
     def test_missing_wrapper_entry_is_refused(self) -> None:
         self.lock.write_text(LOCK.replace('"lightningcss": ["lightningcss@1.33.0"', '"other": ["other@1.0.0"'), encoding="utf-8")
