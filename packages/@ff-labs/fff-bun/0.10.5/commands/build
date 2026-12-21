@@ -1,0 +1,66 @@
+#!/bin/bash
+# Builds libfff_c.so for riscv64 and teaches the published wrapper about it.
+set -euo pipefail
+SRC_DIR="${SRC_DIR:-src}"
+OUT_DIR="${OUT_DIR:-out}"
+TARGET="riscv64gc-unknown-linux-gnu"
+
+cd "$SRC_DIR"
+cargo build --release -p fff-c --target "$TARGET"
+cd - > /dev/null
+
+mkdir -p "$OUT_DIR/platform"
+install -m 0755 "$SRC_DIR/target/$TARGET/release/libfff_c.so" "$OUT_DIR/platform/libfff_c.so"
+file -b "$OUT_DIR/platform/libfff_c.so" | grep -q "RISC-V" || {
+  echo "ERROR: libfff_c.so is not a RISC-V object" >&2; exit 1; }
+# The FFI surface opencode calls must be there; a library that lost its exports would
+# load and then fail on the first call.
+for symbol in fff_create_instance2 fff_file_search fff_grep fff_destroy_instance; do
+  nm -D --defined-only "$OUT_DIR/platform/libfff_c.so" | grep -q " $symbol$" || {
+    echo "ERROR: libfff_c.so does not export $symbol" >&2; exit 1; }
+done
+
+# The wrapper's triple table and architecture normaliser are what make it find this
+# payload. Both edits are made here (not by a patch file) because the file they change
+# only exists in the published tarball.
+python3 - "$OUT_DIR/fff-bun/dist/index.js" <<'PY'
+import io, sys
+path = sys.argv[1]
+src = io.open(path, encoding="utf-8").read()
+changed = []
+
+if '"riscv64-unknown-linux-gnu"' not in src:
+    needle = '  "aarch64-linux-android": "@ff-labs/fff-bin-android-arm64",\n'
+    if needle in src:
+        src = src.replace(
+            needle,
+            needle + '  "riscv64-unknown-linux-gnu": "@ff-labs/fff-bin-linux-riscv64-gnu",\n',
+            1,
+        )
+        changed.append("triple table")
+    else:
+        anchor = '  "aarch64-pc-windows-msvc": "@ff-labs/fff-bin-win32-arm64",\n'
+        if anchor not in src:
+            raise SystemExit("cannot find the triple table in dist/index.js")
+        src = src.replace(
+            anchor,
+            anchor + '  "riscv64-unknown-linux-gnu": "@ff-labs/fff-bin-linux-riscv64-gnu",\n',
+            1,
+        )
+        changed.append("triple table")
+
+if 'case "riscv64":' not in src:
+    anchor = '    case "arm64":\n      return "aarch64";\n'
+    if anchor not in src:
+        raise SystemExit("cannot find normalizeArch in dist/index.js")
+    src = src.replace(anchor, anchor + '    case "riscv64":\n      return "riscv64";\n', 1)
+    changed.append("normalizeArch")
+
+io.open(path, "w", encoding="utf-8").write(src)
+print("[build] wrapper JS edited:", ", ".join(changed) or "already patched")
+PY
+
+grep -q "riscv64-unknown-linux-gnu" "$OUT_DIR/fff-bun/dist/index.js" || {
+  echo "ERROR: the wrapper still has no riscv64 entry" >&2; exit 1; }
+
+du -h "$OUT_DIR/platform/libfff_c.so"

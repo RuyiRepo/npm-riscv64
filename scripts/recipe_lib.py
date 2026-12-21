@@ -57,6 +57,15 @@ DEFAULT_PUBLISH_KIND = "source-tree"
 #: ``template`` uses a recipe file (npm_publish[].manifest_template).
 MANIFEST_SHAPES = ("generated", "upstream", "template")
 
+#: Fields ``npm_publish[].manifest_append`` may union into an upstream manifest. Only the
+#: platform-restriction arrays are allowed: npm treats them as a set of alternatives, so
+#: extending them is additive by nature, while a field like ``main`` has one right value
+#: and belongs in a template instead. The use case is a wrapper that ships its payload as
+#: an optional dependency but never declares the CPU it now supports: ``@opencode/cli``
+#: carries no ``cpu`` field, so npm stops on riscv64 with EBADPLATFORM before it ever
+#: resolves the riscv64 payload.
+MANIFEST_APPEND_FIELDS = ("cpu", "os", "libc")
+
 
 #: The C libraries a recipe can build against, in the fixed order everything else uses:
 #: matrix order, `arch` lists, the markdown table and the diff a pull request shows.
@@ -910,6 +919,50 @@ def _validate_overlay(where: str, overlay: Iterable) -> list[str]:
     return problems
 
 
+def _validate_manifest_append(where: str, entry: dict, shape) -> list[str]:
+    """Rules for ``npm_publish[].manifest_append``.
+
+    It exists for one situation: a package whose published manifest is upstream's own
+    (``manifest_shape: upstream``) but whose platform restriction is now wrong, because
+    this recipe adds a payload upstream never shipped. Writing the field from scratch
+    would be ``manifest_shape: template``; appending is the version that cannot lose an
+    upstream platform, so the key is refused anywhere a template already covers it.
+    """
+    append = entry.get("manifest_append")
+    if append is None:
+        return []
+    if not isinstance(append, dict) or not append:
+        return [f"{where}.manifest_append must be a mapping of field -> list of values"]
+    problems: list[str] = []
+    if str(shape or "") != "upstream":
+        problems.append(
+            f"{where}.manifest_append needs manifest_shape: upstream; a generated or "
+            "template manifest writes these fields explicitly"
+        )
+    unknown = sorted(set(map(str, append)) - set(MANIFEST_APPEND_FIELDS))
+    if unknown:
+        problems.append(
+            f"{where}.manifest_append only accepts {', '.join(MANIFEST_APPEND_FIELDS)}; "
+            f"it lists {', '.join(unknown)}"
+        )
+    for field, values in append.items():
+        if not isinstance(values, (list, tuple)) or not values:
+            problems.append(
+                f"{where}.manifest_append.{field} must be a non-empty list "
+                "(npm reads these fields as arrays)"
+            )
+            continue
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                problems.append(
+                    f"{where}.manifest_append.{field} entries must be non-empty strings, "
+                    f"got {value!r}"
+                )
+        if len(set(map(str, values))) != len(list(values)):
+            problems.append(f"{where}.manifest_append.{field} repeats a value")
+    return problems
+
+
 def _validate_upstream_increments(
     target: Target, increments, recipe_stat: dict | None = None
 ) -> list[str]:
@@ -1123,6 +1176,7 @@ def _validate_publish_entries(target: Target, publish: Iterable) -> list[str]:
                 f"{where}: set either manifest_shape or generate_manifest, not both "
                 "(manifest_shape is the newer spelling)"
             )
+        problems.extend(_validate_manifest_append(where, entry, shape))
         allow_overwrite = entry.get("allow_overwrite")
         if allow_overwrite is not None and not isinstance(allow_overwrite, bool):
             problems.append(

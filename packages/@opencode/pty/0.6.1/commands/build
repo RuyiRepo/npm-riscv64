@@ -1,0 +1,28 @@
+#!/bin/bash
+# Cross-builds the daemon for riscv64 and stages the payload.
+#
+# GHOSTTY_SOURCE_DIR is how build.rs takes a pre-fetched checkout instead of cloning
+# Ghostty itself (it does that at build time otherwise, which a reproducible build cannot
+# allow). ZIG_GLOBAL_CACHE_DIR/LOCAL point inside the workspace because the build user
+# cannot write the image's home directory.
+set -euo pipefail
+SRC_DIR="${SRC_DIR:-src}"
+OUT_DIR="${OUT_DIR:-out}"
+TARGET="riscv64gc-unknown-linux-gnu"
+
+git -C "$SRC_DIR" apply "$RECIPE_DIR/upstream/0001-riscv64-zig-target.patch"
+
+export PATH="$PWD/$OUT_DIR/zig:$PATH"
+export GHOSTTY_SOURCE_DIR="$PWD/$OUT_DIR/ghostty"
+export ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache/global"
+export ZIG_LOCAL_CACHE_DIR="$PWD/.zig-cache/local"
+mkdir -p "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
+
+cd "$SRC_DIR/packages/process-daemon"
+cargo build --release --target "$TARGET"
+
+mkdir -p "$OUT_DIR/platform/bin"
+install -m 0755 "target/$TARGET/release/opencode-pty" "$OUT_DIR/platform/bin/opencode-pty"
+file -b "$OUT_DIR/platform/bin/opencode-pty" | grep -q "RISC-V" || {
+  echo "ERROR: the daemon is not a RISC-V executable" >&2; exit 1; }
+du -h "$OUT_DIR/platform/bin/opencode-pty"

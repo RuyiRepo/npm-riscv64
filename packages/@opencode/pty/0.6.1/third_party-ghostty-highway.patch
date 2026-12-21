@@ -1,0 +1,33 @@
+diff --git a/pkg/highway/build.zig b/pkg/highway/build.zig
+index fce823bf3..70eff028b 100644
+--- a/pkg/highway/build.zig
++++ b/pkg/highway/build.zig
+@@ -89,6 +89,12 @@ pub fn build(b: *std.Build) !void {
+         "-fno-sanitize-trap=undefined",
+     });
+ 
++    // riscv64 rebuild: Highway's RVV intrinsics need clang builtins that Zig's
++    // clang does not expose, so the RVV target is compiled out on riscv64.
++    if (target.result.cpu.arch == .riscv64) {
++        try flags.append(b.allocator, "-DHWY_DISABLED_TARGETS=HWY_RVV");
++    }
++
+     if (target.result.os.tag == .freebsd or target.result.os.tag == .linux) {
+         try flags.append(b.allocator, "-fPIC");
+         lib.root_module.pic = true;
+diff --git a/src/build/SharedDeps.zig b/src/build/SharedDeps.zig
+index 4877686c4..7c6126041 100644
+--- a/src/build/SharedDeps.zig
++++ b/src/build/SharedDeps.zig
+@@ -950,6 +950,11 @@ pub fn addSimd(
+         if (target.result.cpu.arch == .x86_64) try flags.append(
+             b.allocator,
+             b.fmt("-DHWY_DISABLED_TARGETS={}", .{HWY_DISABLED_TARGETS}),
++        ) else if (target.result.cpu.arch == .riscv64) try flags.append(
++            b.allocator,
++            // riscv64 rebuild: Highway's RVV intrinsics need clang builtins
++            // that Zig's clang does not expose (HWY_RVV is 1LL << 37).
++            "-DHWY_DISABLED_TARGETS=(1LL << 37)",
+         );
+ 
+         // MSVC requires explicit std specification otherwise these

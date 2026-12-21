@@ -1,0 +1,122 @@
+#!/bin/bash
+# Fetches everything the build needs, none of which can be built here:
+#
+#   1. opencode's source at the pinned tag (what gets patched and compiled);
+#   2. the riscv64 bun runtime - "bun build --compile" has to run on the target
+#      architecture, and upstream ships no riscv64 bun. Ours is published by
+#      packages/bun (the JIT-less HNO3Miracle port) and installed from the group;
+#   3. upstream's @opencode/cli tarball, unpacked into out/wrapper - the wrapper is
+#      JavaScript, identical on every architecture, so it is not rebuilt;
+#   4. the six platform payloads opencode embeds or loads at runtime, all from this
+#      registry: @opencode/pty-linux-riscv64-gnu, @ff-labs/fff-bin-linux-riscv64-gnu,
+#      @parcel/watcher-linux-riscv64-glibc, @number0/iroh-linux-riscv64-gnu,
+#      bun-pty (with its riscv64 librust_pty.so) and ripgrep 16.0.0.
+#
+# They are fetched rather than rebuilt because each is a Rust/C++ project with its own
+# recipe; building them here would put four toolchains in one step and make a
+# twenty-minute build out of an eleven-minute one. The build's own contribution is the
+# TypeScript bundle and the binary.
+set -euo pipefail
+
+SRC_DIR="${SRC_DIR:-src}"
+OUT_DIR="${OUT_DIR:-out}"
+TMP_DIR="${TMP_DIR:-.fetch-tmp}"
+REGISTRY="${RUYI_NPM_GROUP:?RUYI_NPM_GROUP is not set (mirrors.yml group registry)}"
+# The generated action runs commands from the recipe directory with the repository beside it.
+REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
+UPSTREAM_REPO="${UPSTREAM_REPO:-https://github.com/anomalyco/opencode}"
+REF="${UPSTREAM_REF:?UPSTREAM_REF is not set: the recipe upstream.ref should provide it}"
+
+# Pinned inputs. A digest here is the only thing between a build and a different tarball:
+# the group registry aggregates this project's own publishes, so a name+version can
+# answer with a tarball this recipe did not choose.
+BUN_VERSION=1.4.5
+BUN_PACKAGE="@oven/bun-linux-riscv64"
+WRAPPER_INTEGRITY="sha512-HPPAYFtAWeoNgLDwrOwIJmfaIJz+cJ+tfbUU2Fq2Cr927E2I2nkPkIAfkMjU+zdUxK2AvGJz6P7FU5wkTAoNAg=="
+
+mkdir -p "$OUT_DIR" "$TMP_DIR"
+
+echo "[fetch] source: $UPSTREAM_REPO@$REF"
+rm -rf "$SRC_DIR"
+if ! git clone --quiet --depth 1 --branch "$REF" "$UPSTREAM_REPO" "$SRC_DIR" 2>/dev/null; then
+  echo "  [fetch] shallow clone of '$REF' failed, retrying with a full clone" >&2
+  rm -rf "$SRC_DIR"
+  git clone --quiet "$UPSTREAM_REPO" "$SRC_DIR" || exit 1
+  git -C "$SRC_DIR" checkout --quiet "$REF" || exit 1
+fi
+
+fetch_package() { # <name> <version> -> prints the tarball path
+  local name="$1" version="$2" base
+  local file="$TMP_DIR/$(printf '%s' "$name" | tr '/@' '__')-$version.tgz"
+  if [ ! -f "$file" ]; then
+    # npm's own tarball URL shape: <registry>/<name>/-/<basename>-<version>.tgz
+    local basename="${name##*/}"
+    curl -sSfL -o "$file" "${REGISTRY%/}/$name/-/$basename-$version.tgz"
+  fi
+  printf '%s\n' "$file"
+}
+
+echo "[fetch] bun: $BUN_PACKAGE@$BUN_VERSION"
+BUN_TGZ="$(fetch_package "$BUN_PACKAGE" "$BUN_VERSION")"
+rm -rf "$OUT_DIR/bun"
+mkdir -p "$OUT_DIR/bun"
+tar xzf "$BUN_TGZ" -C "$OUT_DIR/bun" --strip-components=1
+test -x "$OUT_DIR/bun/bin/bun" || { echo "ERROR: $BUN_TGZ has no bin/bun" >&2; exit 1; }
+"$OUT_DIR/bun/bin/bun" --version || {
+  echo "ERROR: the riscv64 bun does not run here; this recipe builds in the riscv64 image" >&2
+  exit 1
+}
+
+echo "[fetch] wrapper: @opencode/cli@2.6.3 (upstream tarball, digest pinned)"
+WRAPPER_TGZ="$(fetch_package "@opencode/cli" "2.6.3")"
+# SRI -> the sha512 hex that sha512sum checks. The digest is of upstream's published
+# bytes; a group that answers with this project's own republish would fail here.
+expected="$(printf '%s' "$WRAPPER_INTEGRITY" | sed 's/^sha512-//' | base64 -d | xxd -p -c 256)"
+actual="$(sha512sum "$WRAPPER_TGZ" | cut -d' ' -f1)"
+if [ "$expected" != "$actual" ]; then
+  echo "ERROR: @opencode/cli@2.6.3 tarball digest mismatch" >&2
+  echo "  expected $expected" >&2
+  echo "  actual   $actual" >&2
+  exit 1
+fi
+rm -rf "$OUT_DIR/wrapper"
+mkdir -p "$OUT_DIR/wrapper"
+tar xzf "$WRAPPER_TGZ" -C "$OUT_DIR/wrapper" --strip-components=1
+
+echo "[fetch] platform payloads"
+mkdir -p "$OUT_DIR/payloads"
+for spec in "@opencode/pty-linux-riscv64-gnu:0.6.1" \
+            "@ff-labs/fff-bin-linux-riscv64-gnu:0.10.5" \
+            "@parcel/watcher-linux-riscv64-glibc:2.5.1" \
+            "@number0/iroh-linux-riscv64-gnu:1.2.0" \
+            "@ff-labs/fff-bun:0.10.5" \
+            "@number0/iroh:1.2.0" \
+            "@parcel/watcher:2.5.1" \
+            "bun-pty:0.4.11" \
+            "ripgrep-linux-riscv64:16.0.0"; do
+  name="${spec%:*}"
+  version="${spec##*:}"
+  tgz="$(fetch_package "$name" "$version")"
+  dir="$OUT_DIR/payloads/$name"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  tar xzf "$tgz" -C "$dir" --strip-components=1
+  echo "  [fetch] $name@$version"
+done
+
+# lightningcss: opencode's workspace reaches it through vite 8 (packages/data/app). Upstream
+# pins npmjs's bytes in bun.lock and npmjs ships no riscv64 binding; this project's republish
+# does, and lists the two riscv64 platform packages as optional dependencies. Reshaping the
+# lockfile is the shared step scripts/lock_patch.py -- record here, apply+verify in
+# commands/patch -- because it is a three-part change (URL *and* integrity, the platform
+# resolutions, the wrapper's dependency list) and every part has bitten once.
+echo "[fetch] lightningcss: this project's riscv64-capable republish"
+python3 "$REPO_ROOT/scripts/lock_patch.py" record \
+  --registry "$REGISTRY" \
+  --package "lightningcss@1.33.0" \
+  --platform "lightningcss-linux-riscv64-gnu@1.33.0:glibc" \
+  --platform "lightningcss-linux-riscv64-musl@1.33.0:musl" \
+  --out "$OUT_DIR/lightningcss-lock.json" | sed 's/^/  [fetch] /'
+
+echo "[fetch] done:"
+du -sh "$SRC_DIR" "$OUT_DIR/bun" "$OUT_DIR/wrapper" "$OUT_DIR/payloads"

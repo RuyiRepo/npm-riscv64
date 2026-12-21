@@ -1,0 +1,10 @@
+#!/bin/bash
+# Runs the daemon in the riscv64 image: it must speak its protocol version and answer
+# --help. A PTY round trip is covered by the consumer's own tests (bun-pty recipe).
+set -euo pipefail
+OUT_DIR="${OUT_DIR:-out}"
+BIN="$OUT_DIR/platform/bin/opencode-pty"
+test -x "$BIN" || { echo "ERROR: no daemon at $BIN" >&2; exit 1; }
+"$BIN" --version
+"$BIN" --help > /dev/null && echo "  --help ok"
+echo "[test] ok"

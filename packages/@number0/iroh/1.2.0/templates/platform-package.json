@@ -1,0 +1,11 @@
+{
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "os": ["{{os}}"],
+  "cpu": ["{{cpu}}"],
+  "libc": ["{{libc}}"],
+  "main": "{{main}}",
+  "files": ["{{main}}"],
+  "engines": { "node": ">=18" },
+  "publishConfig": { "access": "public" }
+}

@@ -1,0 +1,101 @@
+Upstream-PR: build and publish a linux-riscv64 binary
+Upstream-Repo: https://github.com/anomalyco/opencode
+Upstream-Base: v2.6.3 (af61279c)
+Upstream-Files: packages/cli/script/build.ts, packages/cli/script/opencode-pty.ts, packages/core/src/ripgrep/release.ts, script/native-arch.ts
+
+Why: opencode's build knows ten targets and none of them is riscv64. The pieces the
+binary embeds are all reachable on riscv64 - the PTY daemon and the ripgrep lookup are
+table-driven, and bun itself accepts --target=bun-linux-riscv64 - so what is missing is
+rows in four places, not a port.
+
+What:
+* packages/cli/script/build.ts gains the target { os: "linux", arch: "riscv64" } and
+  "riscv64" in the arch union the table is typed with. Bun.build's compile.target then
+  becomes "bun-linux-riscv64", which the riscv64 bun runtime accepts.
+* packages/cli/script/opencode-pty.ts stops refusing an architecture it has no package
+  for. The resolver is table-driven ("@opencode/pty-<platform>-<arch>-<libc>"), so
+  allowing riscv64 through is enough once that package exists.
+* packages/core/src/ripgrep/release.ts gains the riscv64 release row. Upstream has no
+  riscv64 ripgrep asset: the sha256 is of a static musl build from the same 16.0.0
+  source, published as ripgrep-16.0.0-riscv64gc-unknown-linux-musl.tar.gz.
+* script/native-arch.ts learns ELF machine 243. The build refuses to publish a binary
+  that embeds code for another architecture (2.0.27 shipped an x64 rust_pty.dll inside
+  an ARM64 Windows CLI); without the row, a correct riscv64 binary fails the check as
+  "machine 243".
+
+Note: the TUI half of opencode is not built by this recipe (the riscv64 bun runtime has
+no JIT, and opentui registers a JSFunction callback at init, which the interpreter-only
+JSC rejects). This patch touches only what the headless commands need.
+
+diff --git a/packages/cli/script/build.ts b/packages/cli/script/build.ts
+index c2909eb8..89325324 100755
+--- a/packages/cli/script/build.ts
++++ b/packages/cli/script/build.ts
+@@ -42,7 +42,7 @@ const modelsSnapshot = modelsSnapshotPlugin(await bundledModelsSnapshot())
+ 
+ const allTargets: {
+   os: string
+-  arch: "arm64" | "x64"
++  arch: "arm64" | "x64" | "riscv64"
+   abi?: "musl"
+   avx2?: false
+ }[] = [
+@@ -52,6 +52,7 @@ const allTargets: {
+   { os: "linux", arch: "arm64", abi: "musl" },
+   { os: "linux", arch: "x64", abi: "musl" },
+   { os: "linux", arch: "x64", abi: "musl", avx2: false },
++  { os: "linux", arch: "riscv64" },
+   { os: "darwin", arch: "arm64" },
+   { os: "darwin", arch: "x64" },
+   { os: "darwin", arch: "x64", avx2: false },
+diff --git a/packages/cli/script/opencode-pty.ts b/packages/cli/script/opencode-pty.ts
+index 5b1c45e4..6f9ce322 100644
+--- a/packages/cli/script/opencode-pty.ts
++++ b/packages/cli/script/opencode-pty.ts
+@@ -20,7 +20,7 @@ const pty = createRequire(core.resolve("@opencode/pty/package.json"))
+ 
+ export async function resolveOpencodePty(target: Target): Promise<OpencodePtyAsset | undefined> {
+   if (target.platform !== "darwin" && target.platform !== "linux" && target.platform !== "win32") return undefined
+-  if (target.arch !== "arm64" && target.arch !== "x64") return undefined
++  if (target.arch !== "arm64" && target.arch !== "x64" && target.arch !== "riscv64") return undefined
+ 
+   const suffix = [target.platform, target.arch, target.platform === "linux" ? (target.libc ?? "glibc") : undefined]
+     .filter(Boolean)
+diff --git a/packages/core/src/ripgrep/release.ts b/packages/core/src/ripgrep/release.ts
+index c57862f0..a331999a 100644
+--- a/packages/core/src/ripgrep/release.ts
++++ b/packages/core/src/ripgrep/release.ts
+@@ -29,6 +29,11 @@ export const PLATFORM = {
+     extension: "tar.gz",
+     sha256: "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
+   },
++  "riscv64-linux": {
++    platform: "riscv64gc-unknown-linux-musl",
++    extension: "tar.gz",
++    sha256: "9dd4034b33af42200c948211effd76e25d5418387de1fb5c4a626203f018fbf3",
++  },
+   "arm64-win32": {
+     platform: "aarch64-pc-windows-msvc",
+     extension: "zip",
+diff --git a/script/native-arch.ts b/script/native-arch.ts
+index 0609856c..dd3d3cfd 100644
+--- a/script/native-arch.ts
++++ b/script/native-arch.ts
+@@ -9,7 +9,7 @@ type Image = {
+ }
+ 
+ const PE_MACHINES: Record<number, string> = { 0x8664: "x64", 0xaa64: "arm64", 0x014c: "x86", 0x01c4: "arm" }
+-const ELF_MACHINES: Record<number, string> = { 62: "x64", 183: "arm64", 3: "x86", 40: "arm" }
++const ELF_MACHINES: Record<number, string> = { 62: "x64", 183: "arm64", 243: "riscv64", 3: "x86", 40: "arm" }
+ const MACHO_CPUS: Record<number, string> = { 0x01000007: "x64", 0x0100000c: "arm64", 7: "x86", 12: "arm" }
+ 
+ export namespace NativeArch {
+@@ -29,7 +29,7 @@ export namespace NativeArch {
+    * wrong-architecture library loads only on the machine that needs it, so it ships unnoticed: 2.0.27's ARM64
+    * Windows CLI embedded an x64 rust_pty.dll and could not open a terminal.
+    */
+-  export async function verify(file: string, arch: "x64" | "arm64") {
++  export async function verify(file: string, arch: "x64" | "arm64" | "riscv64") {
+     const found = images(await readFile(file))
+     if (found[0]?.offset !== 0) throw new Error(`${file} is not a native executable or library`)
+     const wrong = found.filter((image) => !image.arches.includes(arch))

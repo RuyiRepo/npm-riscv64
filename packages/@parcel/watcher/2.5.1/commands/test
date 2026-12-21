@@ -1,0 +1,37 @@
+#!/bin/bash
+# Subscribes to a real file event in the riscv64 image: the addon either delivers it or
+# it does not.
+set -euo pipefail
+OUT_DIR="${OUT_DIR:-out}"
+test -f "$OUT_DIR/platform/watcher.node" || { echo "ERROR: no addon" >&2; exit 1; }
+
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+mkdir -p "$workdir/node_modules/@parcel/watcher-linux-riscv64-glibc"
+cp "$OUT_DIR/platform/watcher.node" "$workdir/node_modules/@parcel/watcher-linux-riscv64-glibc/watcher.node"
+cat > "$workdir/node_modules/@parcel/watcher-linux-riscv64-glibc/package.json" <<'JSON'
+{ "name": "@parcel/watcher-linux-riscv64-glibc", "version": "2.5.1", "os": ["linux"], "cpu": ["riscv64"], "libc": ["glibc"], "main": "watcher.node" }
+JSON
+# The wrapper package's loader is what a consumer runs, so the test uses it.
+cat > "$workdir/probe.mjs" <<'JS'
+import { createRequire } from "node:module"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+const require = createRequire(import.meta.url)
+const binding = require("@parcel/watcher-linux-riscv64-glibc")
+const dir = join(process.cwd(), "dir")
+mkdirSync(dir, { recursive: true })
+const events = []
+binding.subscribe(dir, (err, evs) => {
+  if (err) { console.error("SUBSCRIBE_ERROR", err.message); process.exit(1) }
+  for (const e of evs) events.push(`${e.type}:${e.path.replace(process.cwd(), "")}`)
+})
+setTimeout(() => writeFileSync(join(dir, "a.txt"), "x"), 200)
+setTimeout(() => {
+  console.log("WATCHER_EVENTS", JSON.stringify(events))
+  process.exit(events.length ? 0 : 1)
+}, 1500)
+JS
+cd "$workdir"
+node probe.mjs
+echo "[test] ok"

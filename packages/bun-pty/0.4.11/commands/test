@@ -1,0 +1,27 @@
+#!/bin/bash
+# Loads the published shape of the package in the riscv64 image and opens a real PTY.
+#
+# This is the check that could not be faked: a PTY either forks a process and reads its
+# output or it does not, and bun:ffi (not JSCallback) is what bun-pty uses.
+set -euo pipefail
+OUT_DIR="${OUT_DIR:-out}"
+pkg="$OUT_DIR/bun-pty"
+test -f "$pkg/rust-pty/target/release/librust_pty.so" || { echo "ERROR: no cdylib in $pkg" >&2; exit 1; }
+
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+cp -a "$pkg" "$workdir/bun-pty"
+cat > "$workdir/probe.ts" <<'TS'
+import { spawn } from "./bun-pty"
+const pty = spawn("echo", ["PTY_ALIVE_FROM_RISCV64"], { name: "xterm", cols: 80, rows: 24 })
+let out = ""
+pty.onData((d) => { out += d })
+pty.onExit(() => {
+  const ok = out.includes("PTY_ALIVE_FROM_RISCV64")
+  console.log("PTY_SPAWN_OK", ok, JSON.stringify(out.slice(0, 40)))
+  process.exit(ok ? 0 : 1)
+})
+TS
+cd "$workdir"
+bun run probe.ts
+echo "[test] ok"

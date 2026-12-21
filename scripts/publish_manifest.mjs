@@ -17,7 +17,8 @@
 //
 // The spec mirrors one npm_publish entry after the renderer resolved it:
 //   { name, version, registry, dir, kind, manifest, base?, overlay?, allow_overwrite?,
-//     optional?, os?, cpu?, libc?, main?, engines?, manifest_json?, readme_text? }
+//     optional?, optional_replace?, manifest_append?, os?, cpu?, libc?, main?, engines?,
+//     manifest_json?, readme_text? }
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -207,6 +208,45 @@ if (mode === "--prepare") {
     );
   }
 
+  // Fields the recipe adds to an upstream manifest (F1 in .dsh/plan.md, opencode). An
+  // upstream wrapper that ships per-platform payloads through optional dependencies
+  // often has no `cpu`/`os` restriction at all - `@opencode/cli` is one - and npm then
+  // refuses to install it on the CPU the payload is built for
+  // (EBADPLATFORM: wanted x64, arm64). `manifest_append` is the narrow, declarative way
+  // to extend those arrays: additive (upstream values survive), idempotent (a second run
+  // is a no-op), and only allowed on a manifest the recipe does *not* generate, because
+  // a generated manifest is written field by field anyway.
+  const appendFields = Object.entries(spec.manifest_append || {}).filter(
+    ([, values]) => Array.isArray(values) && values.length > 0
+  );
+  if (appendFields.length) {
+    if (manifestMode !== "upstream") {
+      fail(
+        "manifest_append only applies to manifest=upstream; " + spec.name +
+          " uses manifest=" + manifestMode + ", which writes these fields directly"
+      );
+    }
+    for (const [field, values] of appendFields) {
+      const before = Array.isArray(pkg[field]) ? pkg[field].map(String) : [];
+      const merged = [...before];
+      const added = [];
+      for (const value of values.map(String)) {
+        if (!merged.includes(value)) {
+          merged.push(value);
+          added.push(value);
+        }
+      }
+      pkg[field] = merged;
+      console.log(
+        "[publish] " + field + " " +
+          (before.length ? "[" + before.join(", ") + "] -> " : "") +
+          "[" + merged.join(", ") + "]" +
+          (added.length ? " (added " + added.join(", ") + ")" : " (already present)")
+      );
+      if (added.length) changes.push(field + " +" + added.join(","));
+    }
+  }
+
   // npm gives publishConfig.registry precedence over --registry, so a base package
   // that pins its own registry would send the tarball somewhere else (D13).
   if (spec.registry) {
@@ -241,6 +281,32 @@ if (mode === "--prepare") {
   }
 
   writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
+
+  // Read the manifest back after writing it: the append above is the one place where a
+  // republish silently diverges from what it claims (npm would install the package on a
+  // CPU it was never built for, or refuse to - both invisible until a consumer runs it).
+  if (appendFields.length) {
+    let written;
+    try {
+      written = JSON.parse(readFileSync(file, "utf8"));
+    } catch (error) {
+      fail("cannot read back " + file + ": " + error.message);
+    }
+    for (const [field, values] of appendFields) {
+      const actual = Array.isArray(written[field]) ? written[field].map(String) : null;
+      if (!actual) {
+        fail("manifest_append wrote no " + field + " into " + file);
+      }
+      const missing = values.map(String).filter((value) => !actual.includes(value));
+      if (missing.length) {
+        fail(
+          "manifest " + file + " is missing " + field + " " + missing.join(", ") +
+            " after the append (it has [" + actual.join(", ") + "])"
+        );
+      }
+    }
+  }
+
   console.log(
     "[publish] " + file + " (" + manifestMode + ") " +
       (changes.length ? "changed: " + changes.join("; ") : "unchanged")
@@ -531,6 +597,25 @@ if (mode === "--assert-served") {
         "the served manifest does not reference " + depName + "@" + depVersion +
           " (" + (actual ? "it lists " + actual : "it has no such entry") + "); " +
           "installing this package would not pull the riscv64 build"
+      );
+    }
+  }
+
+  // ...and the fields the recipe appended have to survive into the served manifest, or
+  // npm on riscv64 stops at the platform check before the optional dependency matters.
+  for (const [field, values] of Object.entries(spec.manifest_append || {})) {
+    const actual = Array.isArray(served[field]) ? served[field].map(String) : null;
+    if (!actual) {
+      fail(
+        "the served manifest has no " + field + " array, but the recipe appends " +
+          values.join(", ") + "; npm would refuse the install"
+      );
+    }
+    const missing = values.map(String).filter((value) => !actual.includes(value));
+    if (missing.length) {
+      fail(
+        "the served manifest is missing " + field + " " + missing.join(", ") +
+          " (it has [" + actual.join(", ") + "])"
       );
     }
   }

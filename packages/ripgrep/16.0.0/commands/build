@@ -1,0 +1,32 @@
+#!/bin/bash
+# Static musl build for riscv64.
+#
+# Two flags matter, and both were measured:
+#   * +crt-static - musl without it links dynamically and the binary stops being portable
+#     across the two riscv64 userspaces;
+#   * -C strip=symbols - the GNU strip in this image is x86-64 and refuses a RISC-V object
+#     ("Unable to recognise the architecture"), while strip from the riscv64 sysroot
+#     corrupts a static-PIE ("can't be allocated in segment 1", then a segfault). Letting
+#     rustc strip at link time is the only variant that produced a working binary.
+#
+# Only the ripgrep crate is built: the workspace's other crates are not part of the
+# artifact.
+set -euo pipefail
+SRC_DIR="${SRC_DIR:-src}"
+OUT_DIR="${OUT_DIR:-out}"
+TARGET="riscv64gc-unknown-linux-musl"
+
+cd "$SRC_DIR"
+RUSTFLAGS="-C target-feature=+crt-static -C strip=symbols" \
+  cargo build --release --target "$TARGET" -p ripgrep
+
+mkdir -p "$OUT_DIR/bin" "$OUT_DIR/ripgrep-linux-riscv64/bin"
+install -m 0755 "target/$TARGET/release/rg" "$OUT_DIR/bin/rg"
+install -m 0755 "target/$TARGET/release/rg" "$OUT_DIR/ripgrep-linux-riscv64/bin/rg"
+
+file -b "$OUT_DIR/bin/rg" | grep -q "RISC-V" || { echo "ERROR: not a RISC-V object" >&2; exit 1; }
+# Static means no interpreter and no NEEDED entries at all.
+if readelf -d "$OUT_DIR/bin/rg" 2>/dev/null | grep -q NEEDED; then
+  echo "WARNING: the binary has dynamic dependencies; the static claim is wrong" >&2
+fi
+du -h "$OUT_DIR/bin/rg"

@@ -1,0 +1,47 @@
+#!/bin/bash
+# Four inputs, all pinned:
+#   1. opencode's source at the tag - packages/process-daemon is the daemon;
+#   2. Ghostty at the revision the crate pins (packages/process-daemon/ghostty-revision),
+#      because the crate vendors Ghostty's VT library through a Zig build;
+#   3. Zig 0.16.0, which that build drives (pinned by sha256; the cross image has no Zig);
+#   4. upstream's published @opencode/pty tarball, whose JavaScript is republished as is.
+set -euo pipefail
+SRC_DIR="${SRC_DIR:-src}"
+OUT_DIR="${OUT_DIR:-out}"
+REGISTRY="${RUYI_NPM_BASELINE:?RUYI_NPM_BASELINE is not set}"
+REF="${UPSTREAM_REF:?UPSTREAM_REF is not set}"
+VERSION="$(basename "$RECIPE_DIR")"
+
+rm -rf "$SRC_DIR"
+git clone --quiet --depth 1 --branch "$REF" https://github.com/anomalyco/opencode "$SRC_DIR" || exit 1
+
+GHOSTTY_REV="$(tr -d '[:space:]' < "$SRC_DIR/packages/process-daemon/ghostty-revision")"
+echo "[fetch] ghostty $GHOSTTY_REV"
+rm -rf "$OUT_DIR/ghostty"
+mkdir -p "$OUT_DIR/ghostty"
+git -C "$OUT_DIR/ghostty" init --quiet
+git -C "$OUT_DIR/ghostty" fetch --depth=1 https://github.com/ghostty-org/ghostty.git "$GHOSTTY_REV"
+git -C "$OUT_DIR/ghostty" checkout --quiet --detach FETCH_HEAD
+# Highway's RVV target does not compile with Zig's clang; the patch disables it on riscv64.
+git -C "$OUT_DIR/ghostty" apply "$RECIPE_DIR/third_party-ghostty-highway.patch"
+
+echo "[fetch] zig 0.16.0"
+mkdir -p "$OUT_DIR/zig"
+if [ ! -x "$OUT_DIR/zig/zig" ]; then
+  curl -sSfL -o "$OUT_DIR/zig.tar.xz" \
+    https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+  echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $OUT_DIR/zig.tar.xz" \
+    | sha256sum -c - > /dev/null
+  tar xf "$OUT_DIR/zig.tar.xz" -C "$OUT_DIR/zig" --strip-components=1
+fi
+"$OUT_DIR/zig/zig" version
+
+mkdir -p "$OUT_DIR"
+curl -sSfL -o "$OUT_DIR/pty-$VERSION.tgz" \
+  "${REGISTRY%/}/@opencode/pty/-/pty-$VERSION.tgz" 2>/dev/null || \
+  curl -sSfL -o "$OUT_DIR/pty-$VERSION.tgz" \
+    "$(printf '%s' "$REGISTRY" | sed 's#/*$##')/%40opencode%2Fpty/-/pty-$VERSION.tgz"
+rm -rf "$OUT_DIR/pty"
+mkdir -p "$OUT_DIR/pty"
+tar xzf "$OUT_DIR/pty-$VERSION.tgz" -C "$OUT_DIR/pty" --strip-components=1
+echo "[fetch] done"

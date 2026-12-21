@@ -1,0 +1,27 @@
+{
+  "name": "@opentui/core-linux-riscv64",
+  "version": "0.9.18",
+  "description": "Prebuilt linux-riscv64 binaries for @opentui/core (riscv64 rebuild)",
+  "type": "module",
+  "main": "index.js",
+  "module": "index.js",
+  "license": "MIT AND LGPL-2.1-or-later",
+  "exports": {
+    ".": {
+      "bun": "./index.bun.js",
+      "import": "./index.js",
+      "types": "./index.d.ts"
+    }
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "riscv64"
+  ],
+  "files": [
+    "index.js",
+    "index.bun.js",
+    "libopentui.so"
+  ]
+}

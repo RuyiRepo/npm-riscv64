@@ -1,0 +1,22 @@
+#!/bin/bash
+# Builds watcher.node natively on riscv64 through node-gyp.
+#
+# The build runs in the source tree rather than in the installed package: node-gyp wants
+# binding.gyp plus the C++ sources, which the published tarball does not carry.
+set -euo pipefail
+SRC_DIR="${SRC_DIR:-src}"
+OUT_DIR="${OUT_DIR:-out}"
+
+cd "$SRC_DIR"
+# The addon's only runtime dependency is node-addon-api, which node-gyp resolves from a
+# local install.
+npm install --no-audit --no-fund --no-save node-addon-api@7 > /dev/null
+npx node-gyp rebuild --release
+
+test -f build/Release/watcher.node || { echo "ERROR: node-gyp built no watcher.node" >&2; exit 1; }
+mkdir -p "$OUT_DIR/platform"
+install -m 0644 build/Release/watcher.node "$OUT_DIR/platform/watcher.node"
+install -m 0644 "$OUT_DIR/watcher/README.md" "$OUT_DIR/platform/README.md" 2>/dev/null || true
+install -m 0644 "$OUT_DIR/watcher/LICENSE" "$OUT_DIR/platform/LICENSE" 2>/dev/null || true
+file -b "$OUT_DIR/platform/watcher.node" | grep -q "RISC-V" || { echo "ERROR: not a RISC-V object" >&2; exit 1; }
+du -h "$OUT_DIR/platform/watcher.node"

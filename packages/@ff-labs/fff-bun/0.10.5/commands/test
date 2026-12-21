@@ -1,0 +1,32 @@
+#!/bin/bash
+# Exercises the published shape in the riscv64 image: the wrapper resolves the riscv64
+# payload and the search actually returns files.
+set -euo pipefail
+OUT_DIR="${OUT_DIR:-out}"
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+mkdir -p "$workdir/node_modules/@ff-labs/fff-bin-linux-riscv64-gnu"
+cp -a "$OUT_DIR/fff-bun" "$workdir/node_modules/@ff-labs/fff-bun"
+cp "$OUT_DIR/platform/libfff_c.so" "$workdir/node_modules/@ff-labs/fff-bin-linux-riscv64-gnu/libfff_c.so"
+cat > "$workdir/node_modules/@ff-labs/fff-bin-linux-riscv64-gnu/package.json" <<'JSON'
+{ "name": "@ff-labs/fff-bin-linux-riscv64-gnu", "version": "0.10.5", "os": ["linux"], "cpu": ["riscv64"], "libc": ["glibc"], "main": "libfff_c.so" }
+JSON
+mkdir -p "$workdir/fixtures" && printf 'alpha\n' > "$workdir/fixtures/alpha.txt"
+cat > "$workdir/probe.ts" <<'TS'
+import { FileFinder } from "@ff-labs/fff-bun"
+const finder = FileFinder.create({ basePath: "fixtures", disableWatch: true })
+if (!finder) { console.error("CREATE_FAILED"); process.exit(1) }
+finder.waitForScanBlocking(5000)
+const found = finder.fileSearch("alpha")
+const hits = (found?.items ?? []).map((item: { relativePath: string }) => item.relativePath)
+console.log("SEARCH", JSON.stringify(hits))
+const grep = finder.grep({ pattern: "alpha" })
+const lines = (grep?.items ?? []).map((item: { lineContent: string }) => item.lineContent)
+console.log("GREP", JSON.stringify(lines))
+const ok = hits.includes("alpha.txt") && lines.some((line: string) => line.includes("alpha"))
+console.log(ok ? "FFF_FUNCTIONAL_OK" : "FFF_FUNCTIONAL_FAILED")
+process.exit(ok ? 0 : 1)
+TS
+cd "$workdir"
+bun run probe.ts
+echo "[test] ok"

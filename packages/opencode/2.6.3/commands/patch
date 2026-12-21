@@ -1,0 +1,55 @@
+#!/bin/bash
+# Applies the riscv64 increment and the two registry-shaped fixes the build needs.
+#
+# 1. upstream/0001-riscv64-target.patch - the four rows that teach opencode's build about
+#    riscv64 (build target, PTY resolver allow-list, ripgrep release row, ELF machine 243).
+# 2. bun.lock's lightningcss entry (the core "lightningcss" package, not its platform
+#    packages) is reshaped to this project's republish: its URL *and* its integrity. This
+#    registry publishes lightningcss 1.33.0 itself (packages/lightningcss), with riscv64
+#    platform packages in optionalDependencies - npmjs's tarball has no riscv64 binding at
+#    all. Republishing under the same name and version means the bytes differ, so a
+#    lockfile that pins npmjs's sha512 fails with "Integrity check failed for tarball:
+#    lightningcss" before anything is installed. Changing the URL alone would still fail;
+#    both fields have to describe the same tarball. Only this entry is touched - the rest
+#    of the lockfile keeps upstream's resolutions.
+# 3. package.json gains the "@opencode/pty-linux-riscv64-gnu" workspace dependency it does
+#    not have: build.ts wildcard-installs "@opencode/pty" for all platforms, and a payload
+#    for riscv64 only exists in this registry. Adding it to packages/cli's dependencies
+#    makes bun install it like any other, so no wildcard install is needed at build time.
+#
+# The build itself is `commands/build`; this step only edits the tree.
+set -euo pipefail
+# The generated action runs commands from the recipe directory with the repository beside it.
+REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
+
+SRC_DIR="${SRC_DIR:-src}"
+PATCH_DIR="${PATCH_DIR:-$RECIPE_DIR}"
+
+cd "$SRC_DIR"
+
+echo "[patch] applying upstream/0001-riscv64-target.patch"
+git apply --verbose "$PATCH_DIR/upstream/0001-riscv64-target.patch"
+
+# The lockfile reshape is one shared step, not recipe-local python: URL and integrity are a
+# pair, an optionalDependency without a lock resolution is never installed, and the wrapper's
+# own dependency list has to name the platform package. See scripts/lock_patch.py.
+echo "[patch] reshaping bun.lock's lightningcss entries to the riscv64-capable republish"
+python3 "$REPO_ROOT/scripts/lock_patch.py" apply \
+  --lock bun.lock --record "$OUT_DIR/lightningcss-lock.json" | sed 's/^/[patch] /'
+python3 "$REPO_ROOT/scripts/lock_patch.py" verify \
+  --lock bun.lock --record "$OUT_DIR/lightningcss-lock.json" | sed 's/^/[patch] /'
+
+echo "[patch] adding the riscv64 PTY payload to packages/cli's dependencies"
+python3 - <<'PY'
+import json
+path = "packages/cli/package.json"
+pkg = json.load(open(path))
+deps = pkg.setdefault("dependencies", {})
+deps["@opencode/pty-linux-riscv64-gnu"] = "0.6.1"
+json.dump(pkg, open(path, "w"), indent=2)
+open(path, "a").write("\n")
+print("[patch] packages/cli dependencies:", "@opencode/pty-linux-riscv64-gnu" in deps)
+PY
+
+echo "[patch] done"
+git --no-pager diff --stat

@@ -194,6 +194,7 @@ Validation (the renderer refuses to build otherwise):
 | `overlay` paths must be relative and whitespace-free | they are copied, and a path with spaces is a shell trap |
 | `allow_overwrite` only applies to `upstream-tarball` | an overlay that replaces upstream files must be an explicit decision |
 | `manifest_shape: template` needs `manifest_template`, and it must name and version the package as the recipe does | a template that disagrees with `.stat` publishes something nobody declared |
+| `manifest_append` needs `manifest_shape: upstream` and only takes `cpu`/`os`/`libc`, each a non-empty list of distinct non-empty strings | a generated or template manifest writes those fields explicitly; the other fields have one right value, which is a template's job |
 | `manifest_shape` and `generate_manifest` are exclusive | two spellings of one decision |
 | `optional_dependencies` belongs on `role: main` and must name platform packages of this recipe at this version | npm resolves those by name, so a typo downloads the wrong package or nothing |
 | `upstream_increments[].patch` must live under `upstream/` and declare `touches` and `pr` | see §11 - those files are the increment this recipe publishes, not build inputs |
@@ -371,7 +372,7 @@ publish shape - or fix its integrity hash - without invalidating every cached bu
 
 | shape | behaviour |
 | --- | --- |
-| `upstream` | the manifest that came with the package is kept field for field; only `optionalDependencies` (merged, see below) and `publishConfig.registry` are written, and a `publishConfig.provenance` is dropped (see below) |
+| `upstream` | the manifest that came with the package is kept field for field; only `optionalDependencies` (merged, see below), the `manifest_append` fields and `publishConfig.registry` are written, and a `publishConfig.provenance` is dropped (see below) |
 | `generated` | created when missing, updated when present: `name`/`version` come from `.stat`, and `os`/`cpu`/`libc`/`main`/`engines` are written when declared |
 | `template` | `templates/package.json` with `{{name}} {{version}} {{registry}} {{os}} {{cpu}} {{libc}} {{main}}` substituted; a leftover placeholder is an error |
 
@@ -388,6 +389,26 @@ upstream lists survives, nothing but the packages this recipe publishes is added
 running the publish step twice produces the same manifest. "The count must grow" was
 wrong - a recipe that publishes out of its own build tree writes the entry into that
 manifest, so the second run would have refused a no-op.
+
+`manifest_append` extends the platform-restriction arrays of an upstream manifest
+(`cpu`, `os`, `libc`, and nothing else - a field with one right value belongs in a
+template). It is the narrow answer to a specific failure: a wrapper that ships its
+payload as an optional dependency but never declares the CPU it supports is rejected by
+npm before the payload is even resolved. `@opencode/cli` carries no `cpu` field, so
+`npm install` on riscv64 stops with `EBADPLATFORM: wanted x64, arm64` and the riscv64
+payload is never considered; adding `cpu: [riscv64]` is the whole fix. The union is
+additive (upstream's values survive), idempotent (a second run adds nothing), refused
+on any shape but `upstream`, and read back after the write - a manifest that claims a
+CPU it does not list is exactly the silent divergence this repository exists to prevent.
+
+```yaml
+npm_publish:
+  - role: main
+    name: "@opencode/cli"
+    manifest_shape: upstream
+    manifest_append:
+      cpu: [riscv64]
+```
 
 `publishConfig.registry` in the manifest is realigned to the recipe's registry: npm
 gives `publishConfig` precedence over `--registry`, so an upstream manifest pinning
@@ -521,7 +542,10 @@ update, and the original name's consumers get no riscv64 support.
 
 Large packages need a registry that accepts them: verdaccio's default
 `max_body_size` is 10 MB, so an L2 rehearsal of a package carrying a native binding
-needs `max_body_size: 100mb` in its config.
+needs a raised limit. `tests/l2_publish.py` sets `max_body_size: 256mb`, the same limit the
+real registry runs with, so the rehearsal and production agree about what is too big. For
+scale: the largest package this repository publishes is the opencode riscv64 payload at
+99.9 MB, and a 100 MB limit would have left it 50 KB of headroom.
 
 ### 6.5 The dry run: a pull request assembles, only a merge uploads
 
@@ -566,6 +590,63 @@ The reason is not tidiness. npm records every optional dependency it cannot inst
 the consumer at all - the installed `@tloncorp/tlon-skill` came up without `.bin/tlon`,
 which is the entry point the hardware check runs. npm 10 fixed the link loss; publishing
 only the package this registry serves avoids the failure on every npm.
+
+### 6.7 Republishing an upstream wrapper, and the lockfiles of its consumers
+
+Most packages in this repository are republished upstream wrappers: same name, same
+version, with riscv64 platform packages added to `optionalDependencies` and
+`publishConfig.registry` pointed here (`lightningcss`, `rolldown`, `@ff-labs/fff-bun`,
+`@number0/iroh`, `@parcel/watcher`, `@opencode/pty`, `bun-pty`). That is deliberate and not
+up for replacement: asking users to assemble a riscv64 dependency tree themselves is the
+opposite of what this registry exists for.
+
+The consequence is that the registry serves **the same name and version with different
+bytes**, which every consumer lockfile contradicts. A lockfile records both a tarball URL
+and an integrity digest; when the digest describes upstream's bytes, installing through a
+group that answers with ours fails before anything is written:
+
+```
+error: Integrity check failed for tarball: lightningcss
+error: failed to download lightningcss@1.33.0: IntegrityCheckFailed
+```
+
+Changing the URL alone is not a fix - the digest still describes the other tarball. A
+consumer recipe that pins such a package must reshape the lockfile entry so **both fields
+describe the same tarball**, which is what `packages/opencode/2.6.3/commands/patch` does
+for `lightningcss`: it downloads this registry's tarball, records its sha512, and writes
+url + integrity together.
+
+And adding a platform package is not enough either, which is the part that is easy to miss:
+
+| what changed | what installing gets you |
+| --- | --- |
+| the wrapper's manifest lists `lightningcss-linux-riscv64-gnu` | **nothing.** An optional dependency with no resolution in the lockfile is not installed; measured: the tree came out without any riscv64 binding |
+| the lockfile gains a resolution for the platform package | installed when `os`/`cpu` match the host |
+
+So the same consumer step also inserts the platform packages' resolutions: url, integrity,
+and the host triple. `libc` **is** recorded here even though upstream's own entries omit it,
+because without it the installer cannot tell `-gnu` from `-musl` and installs both (measured:
+4 MB of dead weight per architecture, and a musl `.node` next to a glibc one).
+
+The whole reshape is one shared step, `scripts/lock_patch.py`:
+
+| subcommand | what it does |
+| --- | --- |
+| `record` | downloads the wrapper and its platform packages, records each one's sha512, and checks the specs before downloading (a version mismatch fails in milliseconds) |
+| `apply` | rewrites the lockfile: url + integrity as a pair, `optionalDependencies` on the wrapper, a resolution per platform package. Idempotent |
+| `verify` | the gate: every recorded entry present, every digest matching, every platform package listed and tagged. Non-zero exit on any disagreement |
+
+A recipe writes the record in its fetch step and runs `apply` then `verify` in its patch
+step (`packages/opencode/2.6.3/commands/{fetch,patch}`). `tests/test_lock_patch.py` pins the
+three rules and also fails when a recipe rewrites `bun.lock` by hand instead of calling the
+tool, so a contributor who has not met these failures cannot reintroduce them.
+
+Two rules follow, and they are what a new consumer recipe has to honour:
+
+1. **never** edit only one field of a pinned entry - url and integrity are a pair;
+2. when a republished wrapper gains a platform package that the consuming tree must
+   actually load on riscv64, the lockfile needs that package's resolution as well as the
+   wrapper's dependency list.
 
 ## 7. What the renderer generates
 

@@ -55,6 +55,11 @@ packages:
     access: $all
     publish: $authenticated
     unpublish: $authenticated
+# A published tarball can be large: the opencode riscv64 payload is 99.9 MB, and verdaccio
+# refuses anything over its default 10 MB with a 413 that looks like an auth problem in the
+# client. 256 MB matches the limit the real registry runs with, so a rehearsal rejects and
+# accepts the same bodies production does.
+max_body_size: 256mb
 log: { type: stdout, format: pretty, level: warn }
 """
 

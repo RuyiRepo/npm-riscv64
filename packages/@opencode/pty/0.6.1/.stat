@@ -1,0 +1,70 @@
+# Metadata for @opencode/pty 0.6.1 (see docs/recipe-spec.md).
+#
+# opencode's terminal layer is a separate Rust daemon (packages/process-daemon in the
+# opencode monorepo, published as "@opencode/pty"), not a node addon. The main tarball
+# carries the client and lists one platform package per target
+# ("@opencode/pty-linux-x64-gnu", ...); the CLI embeds the binary for its own target at
+# build time, resolving it by the same "<platform>-<arch>-<libc>" name.
+#
+# The daemon parses terminal output with Ghostty's VT library (a Zig build vendored into
+# the crate) - the reason this recipe needs Zig at all. Two riscv64 fixes are needed, both
+# measured in S2:
+#   * build.rs maps cargo targets to Zig targets and knows no riscv64 entry;
+#   * Ghostty's Highway SIMD selects a RISC-V RVV target that Zig's clang cannot compile
+#     (`__builtin_rvv_vsetvlimax` is not available), so RVV is compiled out. The scalar
+#     path is correct, just not vectorised - VT parsing is not the bottleneck.
+#
+# One more thing to know: the daemon links libc dynamically, so this is a glibc payload,
+# and its floor is GLIBC_2.39 - above the GLIBC_2.38 the bun runtime itself needs, which
+# means it never becomes the binding constraint on a machine that can run opencode.
+upstream:
+  repo: https://github.com/anomalyco/opencode
+  ref: v2.6.3
+
+# The daemon's Rust crate plus Ghostty's Zig build are heavy: cross-compiled on amd64
+# (with Zig 0.16.0 fetched), the build takes about 1.5 minutes; under qemu it is tens of
+# minutes.
+toolchain: cross
+variants: [glibc]
+artifacts:
+  glibc: out/platform/**
+
+npm_publish:
+  # The riscv64 payload: one executable, laid out the way the other platform packages are.
+  - role: binding
+    name: "@opencode/pty-linux-riscv64-gnu"
+    version: 0.6.1
+    dir: out/platform
+    os: linux
+    cpu: riscv64
+    libc: glibc
+    manifest_shape: template
+    manifest_template: templates/platform-package.json
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+  # Upstream's client package, one optional dependency richer. Its manifest has no os/cpu
+  # restriction, so nothing has to be appended here - only the payload listed.
+  - role: main
+    name: "@opencode/pty"
+    version: 0.6.1
+    dir: out/pty
+    manifest_shape: upstream
+    optional_dependencies:
+      - "@opencode/pty-linux-riscv64-gnu"
+    registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-local/
+    token_env: NODE_AUTH_TOKEN
+    auth: basic
+
+physical:
+  registry: https://forgestash.artifact.yuantu.ac.cn/repository/npm-riscv-group
+  auth: none
+  source: registry
+  variants: [glibc]
+
+upstream_increments:
+  - patch: upstream/0001-riscv64-zig-target.patch
+    touches: [packages/process-daemon/build.rs]
+    pr: build the terminal daemon for riscv64 (Zig target mapping)
+    pr_state: none

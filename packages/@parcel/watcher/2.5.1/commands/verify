@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Proves the published @parcel/watcher resolves the riscv64 addon and delivers events.
+set -euo pipefail
+consumer="${PHYSICAL_CONSUMER:?physical.sh sets PHYSICAL_CONSUMER}"
+payload="$consumer/node_modules/@parcel/watcher-linux-riscv64-glibc"
+[ -d "$payload" ] || { physical_check payload fail "@parcel/watcher-linux-riscv64-glibc did not install"; exit 14; }
+physical_check addon present "$payload/watcher.node"
+cat > "$consumer/watch-probe.mjs" <<'JS'
+import { subscribe } from "@parcel/watcher"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+const dir = join(process.cwd(), "watched")
+mkdirSync(dir, { recursive: true })
+const seen = []
+await subscribe(dir, (err, events) => {
+  if (err) { console.error(err.message); process.exit(1) }
+  for (const event of events) seen.push(event.type)
+})
+await new Promise((resolve) => setTimeout(resolve, 300))
+writeFileSync(join(dir, "a.txt"), "x")
+await new Promise((resolve) => setTimeout(resolve, 1500))
+console.log(seen.length ? "WATCH_OK" : "WATCH_NONE")
+process.exit(seen.length ? 0 : 1)
+JS
+if (cd "$consumer" && node watch-probe.mjs > /dev/null 2>&1); then
+  physical_check events ok
+else
+  physical_check events fail "no watcher event arrived"
+fi

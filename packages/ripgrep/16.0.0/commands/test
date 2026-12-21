@@ -1,0 +1,18 @@
+#!/bin/bash
+# Runs the built binary in the riscv64 image and searches a real file.
+set -euo pipefail
+OUT_DIR="${OUT_DIR:-out}"
+RG="$OUT_DIR/bin/rg"
+test -x "$RG" || { echo "ERROR: no binary at $RG" >&2; exit 1; }
+"$RG" --version | head -2
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+printf 'alpha\nbeta\nriscv64\n' > "$workdir/sample.txt"
+out="$("$RG" -n riscv64 "$workdir/sample.txt")"
+echo "  $out"
+case "$out" in
+  *riscv64*) ;;
+  *) echo "ERROR: ripgrep did not find the match" >&2; exit 1 ;;
+esac
+"$RG" --files "$workdir" | head -3
+echo "[test] ok"
