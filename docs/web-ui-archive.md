@@ -1,5 +1,9 @@
 # Building the web UI archive for a riscv64 opencode payload
 
+> The delivery design for this (embedded vs. separately distributed, and where the bundle is
+> built) is drafted in `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12 and is still open.
+> This page is the procedure that draft depends on, and it works today by hand.
+
 opencode's CLI embeds a browser application ("Rune", a Rust/WebGPU app compiled to
 WebAssembly) and serves it from `opencode serve` at `/`. The bundle is **architecture
 independent** - every platform's payload carries the same bytes - but building it needs a
