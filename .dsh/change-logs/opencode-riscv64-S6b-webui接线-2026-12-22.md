@@ -91,9 +91,18 @@ bundle 从 x64 作业到 riscv64 payload，走的是**约定目录**而不是变
   GET / -> 200 (web UI embedded)
 ```
 
-## 7. 还没做的
+## 7. 状态的收尾
 
-* `WEBUI_REQUIRED=1`（等 CI 一次绿）；
-* W4 包的首次发布（要注册表令牌，只能在 CI 里跑 `--publish`），发布后把 `WEBUI_INTEGRITY`
-  填进 `commands/fetch`，从此没有 x64 机器也能构建；
-* S6c 的探针收紧：`commands/verify` 现在还接受 `404`，`commands/test` 只报不断言。
+S6c（探针收紧）已随同批完成：
+
+* `commands/test`：`GET /` 为 200 时断言页面引用 `boot.js`/`app.js`、三个资产都有内容；
+  **暂存了 bundle 却拿到 404 就失败**——这是唯一能同时看见"暂存了什么"和"服务了什么"的地方；
+* `commands/verify`（真机）：200 时同样断言 shell + 三个资产；404 时明确写"这一版是 headless"。
+
+还没有做的两件，都要等 CI 一次真跑：
+
+1. **`WEBUI_REQUIRED=1`**：`commands/{fetch,build}` 里各一个常量（`tests/test_webui_wiring.py`
+   断言两者必须一致且当前为 0）。CI 上 `webui` 作业绿了之后翻成 1 —— 那之后没有 bundle 的
+   payload 就是构建失败，而不是一条 NOTE。
+2. **W4 包首发**：`scripts/build_webui.sh --publish` 需要一个注册表令牌，只能在 CI 里跑；
+   发布后把它打印的 `WEBUI_INTEGRITY` 填进 `commands/fetch`，从此 W4 优先、不再依赖 x64 作业。

@@ -817,6 +817,41 @@ Two details are worth copying rather than reinventing:
   pinned release archive of a third-party port (`packages/bun/1.4.5/.stat`), so the notice
   points at that release rather than implying this repository could rebuild that runtime.
 
+### 6.10 An input that is not built here
+
+Some inputs cannot be built by a recipe at all. opencode's browser app is one: it is a wasm32
+crate orchestrated by a PowerShell script, so it needs an x64 host and no docker - the exact
+inverse of every recipe in this repository. The riscv64 bun port (`packages/bun`) is another,
+produced out of band and consumed by name and digest.
+
+Such an input enters a recipe by a **file convention**, never an environment variable:
+
+```
+/w/webui/            the artifact itself
+/w/web-bundle.json   its identity: the recipe version it belongs to, its source revision,
+                     the tool versions that built it, and a digest per file
+```
+
+`commands/fetch` stages it into `out/work/`, verifying it first; `commands/build` verifies it
+again before spending its compile time. Four rules make this work, and each of them exists
+because the alternative fails silently:
+
+| rule | why |
+| --- | --- |
+| the identity file lives **beside** the artifact, not inside it | a build input that is packed into the product (as this one is) would otherwise ship its own provenance to users, and be served from `/` |
+| the digest list covers exactly what the product carries | a list that includes files the packer skips (`*.br`, `*.map`) fails on a rebuild that touched only a sidecar |
+| the artifact's version is compared with the recipe's, and a mismatch **fails** | a bundle from another tag embeds cleanly and calls an API the binary does not have |
+| the digest appears in the step's **own text** (a pinned constant), not in a run-time variable | `scripts/build_key.py` hashes the rendered step bodies, so the cache follows the pin without an extra `--extra` argument to forget |
+
+The tool that produces such artifacts belongs in `scripts/` (here `build_webui.sh`), not in a
+recipe, and it should read its pins from the tree rather than repeat them: the Rust channel
+comes from `rust-toolchain.toml`, `wasm-bindgen`'s version from `Cargo.lock` - the same pair
+the upstream build script itself rejects a mismatch on.
+
+When the artifact may legitimately be absent, that is a **switch in the recipe** with a
+comment saying when it flips, plus a log line that states what the product cannot do without
+it. "No artifact, no page, and nobody said so" is the state this pattern exists to prevent.
+
 ## 7. What the renderer generates
 
 ```bash
