@@ -733,6 +733,23 @@ Three things only a real install teaches, each paid for once:
   only statement that the pinned resolutions survived (bun legitimately rewrites the file
   when the patch step adds a workspace dependency).
 
+The mirror image of that rule applies to the recipe's **own** fetch of an upstream wrapper: a
+digest pinned against upstream's bytes can only be checked against the registry that serves
+those bytes. Fetching through the group works until the recipe publishes, and then fails -
+the group answers with this project's republish:
+
+```
+ERROR: @opencode/cli@2.6.3 tarball digest mismatch
+  expected 1cf3c0605b4059ea...
+  actual   541aa0c9353fe7d0...
+```
+
+`lightningcss` and `rolldown` fetch their wrapper from `RUYI_NPM_BASELINE` for exactly this
+reason; `tests/test_fetch_digests.py` makes it a rule for any recipe that verifies a digest,
+and states the exception on the other side: a *payload* this project builds
+(`@opencode/pty-linux-riscv64-gnu` and friends) must come from the group, since the baseline
+registry never has it.
+
 A resolution inserted anywhere but the lockfile's top-level `"packages"` map has the same
 effect: a workspace `dependencies` map that merely looks like a sibling entry is not where
 arrays are allowed.

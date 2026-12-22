@@ -188,3 +188,26 @@ npm ERR! Failed to install OpenCode. Try manually installing "@opencode/cli-linu
 因为本地所有步骤跑的都是"二进制在它自己包里"的路径。
 
 规则已写进 `docs/recipe-spec.md` §6.8（payload 自包含 = 可被拷贝的契约）。
+
+## 9. 重发之后 fetch 读回了自己的发布件
+
+按 §8 的结论重发 wrapper 之后，下一次构建死在了 **fetch**：
+
+```
+ERROR: @opencode/cli@2.6.3 tarball digest mismatch
+  expected 1cf3c0605b4059ea...
+  actual   541aa0c9353fe7d0...
+```
+
+原因不是字节错了，是**读错了地方**：fetch 用 `$REGISTRY`（group）下载 wrapper 底稿，而 group 现在回答的是这个仓库自己重发的
+`@opencode/cli@2.6.3`（带 `lib/`），钉住的 sha512 描述的是上游 npmjs 的 tarball。重发之前 group 只是透传上游，所以一直对得上；
+重发之后就是"用自己的产物对上游的摘要做校验"。
+
+修法：wrapper 底稿改从 `RUYI_NPM_BASELINE`（npmjs）取。这正是 lightningcss 和 rolldown 早就这么做的原因，
+opencode 是唯一一个没跟上的（`fetch_package` 现在接受第三个参数 `[registry]`，默认仍是 group —— 六个载荷是本仓库的构建，必须走 group）。
+
+新门禁 `tests/test_fetch_digests.py`：凡是 fetch 里出现 `sha512sum|sha256sum|shasum` 的配方，必须同时出现
+`RUYI_NPM_BASELINE`；并钉住 opencode 的 wrapper 下载使用的是 `$BASELINE`、而 `fetch_package` 的默认仍是 group。
+断言的错误信息把这条讲明白：group 在配方发布之后会回答本仓库的重发件，用它去校验上游摘要永远会失败。
+
+本机整链复跑（fetch/patch/build/test）全 exit=0。门禁：render 16 配方 0 失败、mirrors 0、patches 0、690 单测全绿。

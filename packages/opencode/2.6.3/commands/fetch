@@ -33,6 +33,13 @@ TMP_DIR="${TMP_DIR:-.fetch-tmp}"
 # The rendered step exports the two registries as RUYI_NPM_DEPENDENCIES (the group, which
 # carries this project's riscv64 builds) and RUYI_NPM_BASELINE (npmjs, for upstream bytes).
 REGISTRY="${RUYI_NPM_DEPENDENCIES:?RUYI_NPM_DEPENDENCIES is not set (mirrors.yml group registry)}"
+# Upstream's *own* bytes come from the baseline registry, never from the group: since this
+# recipe republished @opencode/cli@2.6.3, the group answers with that republish - a different
+# tarball - and the pinned digest below describes upstream's. Measured: the first build after
+# the republish failed here with "tarball digest mismatch" (expected 1cf3c060..., actual
+# 541aa0c9...). The same rule is why lightningcss and rolldown fetch their wrappers from
+# RUYI_NPM_BASELINE.
+BASELINE="${RUYI_NPM_BASELINE:?RUYI_NPM_BASELINE is not set (mirrors.yml baseline registry)}"
 # The generated action runs commands from the recipe directory with the repository beside it.
 # $0 is the rendered script under .rendered/, not the recipe, so the root comes from the
 # container working directory (/w), the same way the generated steps find it.
@@ -78,19 +85,19 @@ recipe_of() { # <payload package> -> the recipe that publishes it
   esac
 }
 
-fetch_package() { # <name> <version> -> prints the tarball path
-  local name="$1" version="$2" base
+fetch_package() { # <name> <version> [registry] -> prints the tarball path
+  local name="$1" version="$2" registry="${3:-$REGISTRY}"
   local file="$TMP_DIR/$(printf '%s' "$name" | tr '/@' '__')-$version.tgz"
   if [ ! -f "$file" ]; then
     # npm's own tarball URL shape: <registry>/<name>/-/<basename>-<version>.tgz
     local basename="${name##*/}"
-    local url="${REGISTRY%/}/$name/-/$basename-$version.tgz"
+    local url="${registry%/}/$name/-/$basename-$version.tgz"
     # -sSfL would echo curl's own "404" line above the message below; -sfL keeps it quiet.
     if ! curl -sfL -o "$file" "$url"; then
       rm -f "$file"
-      echo "ERROR: $name@$version is not in $REGISTRY" >&2
+      echo "ERROR: $name@$version is not in $registry" >&2
       echo "  $url" >&2
-      echo "  This payload is built by $(recipe_of "$name") - build and publish that recipe" >&2
+      echo "  A payload is built by $(recipe_of "$name") - build and publish that recipe" >&2
       echo "  first. opencode embeds its payloads at build time, so its publish comes last." >&2
       exit 1
     fi
@@ -108,9 +115,12 @@ bash "$WORKSPACE/scripts/riscv64_bun.sh" "$OUT_DIR"
 }
 
 echo "[fetch] wrapper: @opencode/cli@2.6.3 (upstream tarball, digest pinned)"
-WRAPPER_TGZ="$(fetch_package "@opencode/cli" "2.6.3")"
-# SRI -> the sha512 hex that sha512sum checks. The digest is of upstream's published
-# bytes; a group that answers with this project's own republish would fail here.
+# From the baseline registry: this recipe republishes @opencode/cli, so the group answers
+# with that republish and not with the tarball whose digest is pinned below.
+WRAPPER_TGZ="$(fetch_package "@opencode/cli" "2.6.3" "$BASELINE")"
+# SRI -> the sha512 hex that sha512sum checks. The digest is of upstream's published bytes,
+# which is what the wrapper tree has to be: the published JavaScript stays byte-for-byte
+# upstream's, and only the manifest fields and lib/ are added on this side.
 # base64 -> hex without xxd: the riscv64 image has no xxd, and od -An -tx1 is in coreutils.
 expected="$(printf '%s' "$WRAPPER_INTEGRITY" | sed 's/^sha512-//' | base64 -d | od -An -v -tx1 | tr -d ' \n')"
 actual="$(sha512sum "$WRAPPER_TGZ" | cut -d' ' -f1)"
