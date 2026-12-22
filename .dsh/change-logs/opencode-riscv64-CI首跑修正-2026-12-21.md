@@ -211,3 +211,31 @@ opencode 是唯一一个没跟上的（`fetch_package` 现在接受第三个参�
 断言的错误信息把这条讲明白：group 在配方发布之后会回答本仓库的重发件，用它去校验上游摘要永远会失败。
 
 本机整链复跑（fetch/patch/build/test）全 exit=0。门禁：render 16 配方 0 失败、mirrors 0、patches 0、690 单测全绿。
+
+## 10. test 步骤用了它拿不到的 TMP_DIR
+
+build 成功后 test 立刻死在第一行：
+
+```
+[test] the wrapper's postinstall contract
+/w/.rendered/action/steps/test.sh: line 39: TMP_DIR: unbound variable
+```
+
+`TMP_DIR` 只有 **fetch** 步骤拿得到（模板里 `-e TMP_DIR=.fetch-tmp` 只出现在 fetch 的 `docker run` 里）。
+我在 §8 的离线重放里复用了它，而 test/build 步骤没有这个变量。改成 `mktemp -d "${TMPDIR:-/tmp}/..."` + `trap` 清理。
+
+真正该被追问的是**为什么门禁没拦住**。`tests/test_step_env.py` 里本来就有"步骤不得引用框架没导出的变量"这条规则，
+它对 `$TMP_DIR` 一声不响 —— 因为 `_SINGLE_QUOTED = re.compile(r"'[^']*'")` 会**跨行**配对撇号：一个命令里的
+`'` 和另一个命令里的 `'` 之间的整段正文都被当成字面量跳过了，而这段正文里正好包含我的变量引用。
+
+两处修正：
+
+- 撇号扫描改成**行内**（`"'[^'\n]*'"`）。立刻多报两处：opencode test 的 `$TMP_DIR`（真 bug），
+  和 codex build 的 `$CODEX_BUILD_JOBS`（假阳性：`[ -n "${CODEX_BUILD_JOBS:-}" ] && jobs="$CODEX_BUILD_JOBS"`，
+  裸引用就在刚证明它非空的那一行上，`set -u` 不会触发）。
+- 给假阳性加一条精确豁免：同一行里出现过 `${NAME:-` 或 `${NAME:+` 的裸引用不算违规。新增两个回归测试钉住
+  "撇号不能吞掉后文"和"受保护的裸引用不算违规"。
+
+本机用与 CI 完全相同的环境单跑 test 步骤（`-w /w/src`、只给 action 真会给的变量、模板的 `-e -o pipefail`）：
+`[test] ok`，含 postinstall 离线重放（`copied binary runs: opencode v2.6.3`）。
+门禁：render 16 配方 0 失败、mirrors 0、patches 0、692 单测全绿。

@@ -106,7 +106,11 @@ def safe_reference(operator: str) -> bool:
     return operator.startswith((":-", ":+", "-", "+"))
 
 
-_SINGLE_QUOTED = re.compile(r"'[^']*'")
+#: Single-quoted text is not expanded, so it is skipped - but only within one line. A
+#: regex that may cross newlines pairs an apostrophe in one command with one in another and
+#: silently swallows everything between them; measured: it hid a bare $TMP_DIR in a test step,
+#: which then died in CI on "TMP_DIR: unbound variable".
+_SINGLE_QUOTED = re.compile(r"'[^'\n]*'")
 _ALL_CAPS = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
@@ -142,10 +146,16 @@ def unsafe_references(text: str, provided: set[str]) -> list[str]:
             problems.append(f"${{{name}}}{operator[:2]}")
         elif not safe_reference(operator) and _ALL_CAPS.match(name):
             problems.append(f"${{{name}}}")
-    for name in _BARE.findall(scannable):
-        if name in assigned or name in provided or name in HARNESS or name in BENIGN:
-            continue
-        if _ALL_CAPS.match(name):
+    for line in scannable.splitlines():
+        for name in _BARE.findall(line):
+            if name in assigned or name in provided or name in HARNESS or name in BENIGN:
+                continue
+            if not _ALL_CAPS.match(name):
+                continue
+            # `[ -n "${CODEX_BUILD_JOBS:-}" ] && jobs="$CODEX_BUILD_JOBS"`: the bare use is on
+            # the line that just proved the variable is set, so it cannot trip set -u.
+            if f"${{{name}:-" in line or f"${{{name}:+" in line:
+                continue
             problems.append(f"${name}")
     return problems
 
@@ -188,6 +198,25 @@ class StepEnvTests(unittest.TestCase):
             for problem in unsafe_references(_with_sourced_helpers(path), provided):
                 offences.append(f"{path.relative_to(REPO_ROOT)}: {problem}")
         self.assertEqual(offences, [], "these variables are not exported to the step and have no default")
+
+    def test_an_apostrophe_does_not_swallow_the_rest_of_the_file(self) -> None:
+        """Single-quoted text is skipped, but only within a line.
+
+        A regex that pairs an apostrophe in one command with one in another treats everything
+        between them as a literal and hides real references - measured: a bare $TMP_DIR in a
+        test step went unflagged, and CI then died on "TMP_DIR: unbound variable". The
+        variable is not exported to test or build steps (only to fetch).
+        """
+        text = "echo \"it's fine\"\nWRAP=\"$TMP_DIR/wrapper-sim\"\necho 'done'\n"
+        self.assertEqual(unsafe_references(text, set()), ["$TMP_DIR"])
+
+    def test_a_guarded_bare_reference_is_not_an_offence(self) -> None:
+        # `[ -n "${CODEX_BUILD_JOBS:-}" ] && jobs="$CODEX_BUILD_JOBS"`: the bare use sits on
+        # the line that just proved the variable is set, so set -u cannot trip on it.
+        guarded = '[ -n "${CODEX_BUILD_JOBS:-}" ] && jobs="$CODEX_BUILD_JOBS"\n'
+        self.assertEqual(unsafe_references(guarded, set()), [])
+        unguarded = 'jobs="$CODEX_BUILD_JOBS"\n'
+        self.assertEqual(unsafe_references(unguarded, set()), ["$CODEX_BUILD_JOBS"])
 
     def test_the_rule_catches_the_failure_that_stopped_seven_recipes(self) -> None:
         # The exact shape the first CI run died on.

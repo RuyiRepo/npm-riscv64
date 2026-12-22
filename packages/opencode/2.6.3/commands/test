@@ -36,8 +36,10 @@ test -x "$BIN" || { echo "ERROR: no binary at $BIN" >&2; exit 1; }
 # reported "Failed to install OpenCode" while this step was green, because nothing here
 # ever ran the binary from the wrapper.
 echo "[test] the wrapper's postinstall contract"
-WRAP="$TMP_DIR/wrapper-sim"
-rm -rf "$WRAP"
+# TMP_DIR belongs to the fetch step only (the action does not export it to test/build); a
+# scratch directory under the system temp is what the step can rely on.
+WRAP="$(mktemp -d "${TMPDIR:-/tmp}/opencode-wrapper-sim.XXXXXX")"
+trap 'rm -rf "$WRAP"' EXIT
 mkdir -p "$WRAP/node_modules/@opencode"
 cp -a "$OUT_DIR/wrapper" "$WRAP/node_modules/@opencode/cli"
 cp -a "$OUT_DIR/cli-linux-riscv64" "$WRAP/node_modules/@opencode/cli-linux-riscv64"
