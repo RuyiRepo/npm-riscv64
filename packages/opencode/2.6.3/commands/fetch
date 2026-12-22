@@ -10,7 +10,10 @@
 #   4. the six platform payloads opencode embeds or loads at runtime, all from this
 #      registry: @opencode/pty-linux-riscv64-gnu, @ff-labs/fff-bin-linux-riscv64-gnu,
 #      @parcel/watcher-linux-riscv64-glibc, @number0/iroh-linux-riscv64-gnu,
-#      bun-pty (with its riscv64 librust_pty.so) and ripgrep 16.0.0.
+#      bun-pty (with its riscv64 librust_pty.so) and ripgrep 16.0.0;
+#   5. the Rune Web bundle (S6, .dsh/opencode迁移评估与计划草案-2026-12-18.md §12), which is
+#      architecture independent and therefore built once on x64 by scripts/build_webui.sh
+#      rather than here. Plan §4.
 #
 # They are fetched rather than rebuilt because each is a Rust/C++ project with its own
 # recipe; building them here would put four toolchains in one step and make a
@@ -45,10 +48,25 @@ BASELINE="${RUYI_NPM_BASELINE:?RUYI_NPM_BASELINE is not set (mirrors.yml baselin
 # container working directory (/w), the same way the generated steps find it.
 UPSTREAM_REPO="${UPSTREAM_REPO:-https://github.com/anomalyco/opencode}"
 REF="${UPSTREAM_REF:-v2.6.3}"   # .stat upstream.ref; the framework does not export it
+# The framework exports no version either; the build step writes it down for the same reason.
+VERSION="${RECIPE_VERSION:-2.6.3}"
 
 # Pinned inputs. A digest here is the only thing between a build and a different tarball:
 # the group registry aggregates this project's own publishes, so a name+version can
 # answer with a tarball this recipe did not choose.
+#
+# The web UI bundle is one of these - but note that its digest is pinned by the *package*
+# this repository publishes from scripts/build_webui.sh, and that fetch additionally checks
+# a per-asset manifest inside it (scripts/webui_bundle.py). Until that package exists the pin
+# stays empty and fetch insists on OPENCODE_WEBUI_DIR instead of quietly proceeding headless.
+WEBUI_PACKAGE="opencode-web-archive"
+WEBUI_VERSION="$VERSION"
+WEBUI_INTEGRITY=""
+# 0 = a payload without the page is acceptable and says so out loud; 1 = no bundle, no build.
+# It is 0 until the x64 job that produces the bundle has run green once (plan §12.5 S6b):
+# flipping it earlier would turn the pipeline red on a mechanism nobody has seen work yet.
+# Flipping it is this one line, and the flip is the S6b exit criterion.
+WEBUI_REQUIRED=0
 BUN_VERSION=1.4.5
 BUN_PACKAGE="@oven/bun-linux-riscv64"
 WRAPPER_INTEGRITY="sha512-HPPAYFtAWeoNgLDwrOwIJmfaIJz+cJ+tfbUU2Fq2Cr927E2I2nkPkIAfkMjU+zdUxK2AvGJz6P7FU5wkTAoNAg=="
@@ -173,6 +191,62 @@ record_republish() { # <slug> <package@version> [platform@version:libc ...]
   echo "  [fetch] $package"
   python3 "$WORKSPACE/scripts/lock_patch.py" record "${args[@]}" | sed 's/^/    [fetch] /'
 }
+
+# The web UI bundle, in one of two ways (S6b):
+#
+#   * a bundle handed over beside the source tree - `$SRC_DIR/../webui` plus `../web-bundle.json`,
+#     i.e. `/w/webui` in the container. That is the drop-off point the pipeline uses for an
+#     artifact: it needs no environment variable, so it cannot be half-passed, and it costs
+#     nothing when nobody drops anything.
+#   * the published package - the same bytes, pinned by digest, which is the path that keeps
+#     working when nobody has an x64 machine at hand.
+#
+# Either way it lands with its web-bundle.json *beside* the directory (out/work/web-bundle.json
+# next to out/work/webui/), because every file inside the directory is embedded into the
+# binary and served from `/` - our own metadata must not be one of them.
+stage_webui() {
+  local work="$OUT_DIR/work" dest="$OUT_DIR/work/webui" dropped="$SRC_DIR/../webui"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  if [ -d "$dropped" ]; then
+    echo "[fetch] web UI: $dropped (handed over)"
+    cp -a "$dropped"/. "$dest"/
+    if [ -f "$SRC_DIR/../web-bundle.json" ]; then
+      cp "$SRC_DIR/../web-bundle.json" "$work/web-bundle.json"
+    fi
+  elif [ -n "$WEBUI_INTEGRITY" ]; then
+    echo "[fetch] web UI: $WEBUI_PACKAGE@$WEBUI_VERSION (pinned)"
+    local file tarball_digest
+    file="$(fetch_package "$WEBUI_PACKAGE" "$WEBUI_VERSION")"
+    tarball_digest="sha512-$(openssl dgst -sha512 -binary "$file" | base64 -w0)"
+    if [ "$tarball_digest" != "$WEBUI_INTEGRITY" ]; then
+      echo "ERROR: $WEBUI_PACKAGE@$WEBUI_VERSION digest mismatch" >&2
+      echo "  expected $WEBUI_INTEGRITY" >&2
+      echo "  actual   $tarball_digest" >&2
+      echo "  The bundle is the page this binary serves; a different tarball is a different UI." >&2
+      exit 1
+    fi
+    # The package carries webui/ (the assets) and web-bundle.json next to it.
+    tar -xzf "$file" -C "$work" --strip-components=1
+  else
+    if [ "$WEBUI_REQUIRED" = "1" ]; then
+      echo "ERROR: no web UI bundle for $WEBUI_PACKAGE@$WEBUI_VERSION" >&2
+      echo "  Nothing was handed over at $dropped and no digest is pinned, while" >&2
+      echo "  WEBUI_REQUIRED=1 in commands/fetch." >&2
+      echo "  Build it with scripts/build_webui.sh (x64), or publish it and pin its digest." >&2
+      exit 1
+    fi
+    echo "[fetch] NOTE: no web UI bundle - this payload will answer / with 404." >&2
+    echo "  Drop one at $dropped (scripts/build_webui.sh produces it), or pin" >&2
+    echo "  WEBUI_INTEGRITY once the package exists; then this line disappears." >&2
+    rmdir "$dest" 2>/dev/null || true
+    return 0
+  fi
+  # Version and per-asset digests, before anything downstream spends eleven minutes on it.
+  python3 "$WORKSPACE/scripts/webui_bundle.py" check \
+    --dir "$dest" --expect-version "$VERSION" | sed 's/^/  [fetch] /'
+}
+stage_webui
 
 echo "[fetch] lockfile records for the republished packages"
 record_republish lightningcss "lightningcss@1.33.0" \

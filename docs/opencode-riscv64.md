@@ -31,7 +31,7 @@ fails, npm reports `Failed to install OpenCode` — see the table at the end.
 | `run` (headless prompts) | works |
 | `acp` (agent client protocol) | works |
 | TUI | **not shipped.** The TUI imports `@opentui/core`, which installs a native callback on load; the riscv64 bun port runs JavaScriptCore without a JIT and refuses it (`bun:ffi requires the JIT`). Not a build defect — a capability the platform does not have. The cross-built `libopentui.so` and the patch that made it link are kept in `.dsh/opencode-riscv64-s1/` for the day a JIT-capable runtime exists. |
-| web UI | **not in this build yet.** It is architecture independent (a Rust/WebGPU app compiled to wasm) and is embedded at build time when `OPENCODE_WEB_DIR` points at a bundle. Embedding is the decided path for the next payload (plan §12: produced in CI, version must match, and it becomes a hardware gate), but it is not implemented. At runtime `OPENCODE_WEB_DIR` overrides whatever is embedded, so pointing it at a self-built bundle (procedure: `docs/web-ui-archive.md`) works without a rebuild. |
+| web UI | **embedded when the x64 job supplied a bundle.** `scripts/build_webui.sh` builds it (30–35 min cold, x64), the pipeline hands it over as `/w/webui` + `web-bundle.json`, and fetch/build verify its version and per-asset digests before embedding. While `WEBUI_REQUIRED=0` a build without one says so and answers `/` with 404. It is architecture independent, so the same bytes go into every platform's payload. |
 
 ## How the two packages are built
 

@@ -1,9 +1,11 @@
 # Building the web UI archive for a riscv64 opencode payload
 
-> Decided 2026-12-22: the bundle is **embedded at build time** and produced in CI (with a
-> published bundle package as the pinned input) - see
-> `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12. Nothing of that is implemented yet, so
-> this page is still the manual procedure, and it is the one S6a measures.
+> Decided 2026-12-22: the bundle is **embedded at build time** and produced in CI - see
+> `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12. The pipeline now does this itself:
+> `scripts/build_webui.sh` is the driver (same steps as below, plus the stamping), and
+> `.github/workflows/build.yml` runs it in an x64 job and hands the result to the riscv64 build
+> as `/w/webui` + `web-bundle.json`. This page stays as the by-hand procedure - what the driver
+> automates, and how to get a bundle when no x64 job is available.
 
 opencode's CLI embeds a browser application ("Rune", a Rust/WebGPU app compiled to
 WebAssembly) and serves it from `opencode serve` at `/`. The bundle is **architecture
@@ -26,6 +28,10 @@ build the UI where the tooling is, compile the riscv64 binary where the runtime 
 ## Steps
 
 ```bash
+# the automated path (what CI runs)
+scripts/build_webui.sh --out dist/     # -> dist/webui/ + dist/web-bundle.json
+
+# the by-hand path, if you want the stages separately
 # once, on an x64 Linux host
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 rustup target add wasm32-unknown-unknown
