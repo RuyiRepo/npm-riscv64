@@ -75,8 +75,15 @@ npm_publish:
     # The wrapper tree comes from upstream's own tarball, unpacked by the fetch step (the
     # same shape rolldown uses): the published JavaScript is byte-for-byte upstream's, and
     # the publish step only merges the manifest fields below. A `kind: upstream-tarball`
-    # base would demand an overlay file, and this recipe adds no file - the two edits are
-    # manifest fields.
+    # base would demand an overlay file, and the recipe adds no source file - the two edits
+    # are manifest fields.
+    #
+    # The build step adds one thing to this tree: lib/ (the three ICU shared libraries the
+    # riscv64 binary links). Upstream's x64 build links ICU statically and its payload is
+    # bin/ only; this build links it dynamically, and the wrapper's postinstall copies the
+    # binary to bin/opencode.exe and runs it there, where its $ORIGIN/../lib rpath resolves
+    # to this directory. Without lib/ that copy cannot start and the install fails with
+    # "Failed to install OpenCode" (measured on the physical runner).
     manifest_shape: upstream
     manifest_append:
       cpu: [riscv64]

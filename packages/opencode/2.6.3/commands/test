@@ -28,6 +28,48 @@ VERSION="$(cat "$OUT_DIR/cli-linux-riscv64/package.json" | python3 -c 'import js
 
 test -x "$BIN" || { echo "ERROR: no binary at $BIN" >&2; exit 1; }
 
+# The install a user gets, replayed without a network: upstream's postinstall resolves the
+# payload by name, *copies* the binary into the wrapper's bin/ and runs it there. Both facts
+# this recipe depends on are only true if the copy starts - the rpath is $ORIGIN/../lib, and
+# the riscv64 build links ICU dynamically - so the wrapper carries those libraries and this
+# probe fails if that ever stops being staged. Found the hard way: the physical runner
+# reported "Failed to install OpenCode" while this step was green, because nothing here
+# ever ran the binary from the wrapper.
+echo "[test] the wrapper's postinstall contract"
+# TMP_DIR belongs to the fetch step only (the action does not export it to test/build); a
+# scratch directory under the system temp is what the step can rely on.
+WRAP="$(mktemp -d "${TMPDIR:-/tmp}/opencode-wrapper-sim.XXXXXX")"
+trap 'rm -rf "$WRAP"' EXIT
+mkdir -p "$WRAP/node_modules/@opencode"
+cp -a "$OUT_DIR/wrapper" "$WRAP/node_modules/@opencode/cli"
+cp -a "$OUT_DIR/cli-linux-riscv64" "$WRAP/node_modules/@opencode/cli-linux-riscv64"
+python3 - "$WRAP/node_modules/@opencode/cli/package.json" <<'PY'
+import json, sys
+# The two manifest edits the publish step applies (manifest_append + optional_dependencies),
+# applied here so the simulation needs no registry: without them postinstall cannot find a
+# payload for linux-riscv64 and installs nothing.
+path = sys.argv[1]
+pkg = json.load(open(path))
+pkg["cpu"] = sorted(set(pkg.get("cpu", []) + ["riscv64"]))
+pkg.setdefault("optionalDependencies", {})["@opencode/cli-linux-riscv64"] = pkg["version"]
+json.dump(pkg, open(path, "w"), indent=2)
+PY
+(
+  cd "$WRAP/node_modules/@opencode/cli"
+  node ./postinstall.mjs
+) || {
+  echo "ERROR: postinstall.mjs failed; a user installing @opencode/cli hits exactly this." >&2
+  exit 1
+}
+WRAPPED="$WRAP/node_modules/@opencode/cli/bin/opencode.exe"
+test -x "$WRAPPED" || { echo "ERROR: postinstall left no binary at $WRAPPED" >&2; exit 1; }
+wrapped_version="$("$WRAPPED" --version)"
+echo "  copied binary runs: $wrapped_version"
+case "$wrapped_version" in
+  *"$VERSION"*) ;;
+  *) echo "ERROR: the copied binary reports $wrapped_version, expected $VERSION" >&2; exit 1 ;;
+esac
+
 echo "[test] arch"
 file -b "$BIN" | grep -q "RISC-V" || { echo "ERROR: $BIN is not a RISC-V executable" >&2; exit 1; }
 file -b "$BIN" | head -1

@@ -158,3 +158,84 @@ opencode test  exit=0   (serve 应答 HTTP；未内嵌 web UI，GET / -> 404)
 ```
 
 门禁：render 16 配方 0 失败、mirrors 0、patches 0、687 单测全绿。
+
+## 8. 硬件验证：wrapper 的 postinstall 拷走二进制之后起不来
+
+六件发布完、opencode 发布完，物理机装 `@opencode/cli@2.6.3` 在 install 步失败（exit 13）：
+
+```
+npm ERR! command sh -c node ./postinstall.mjs
+npm ERR! Failed to install OpenCode. Try manually installing "@opencode/cli-linux-riscv64".
+```
+
+本机 riscv64 镜像里 1:1 复现（npm 9.2.0，与 runner 同版本）。排查结论：**payload 装了，二进制也拷了，
+只是拷过去起不来**。
+
+- 上游 postinstall 解析到 `@opencode/cli-linux-riscv64`，把 `bin/opencode` 硬链/拷贝到 wrapper 的
+  `bin/opencode.exe`，再在那里跑 `--version`；起不来就回退到联网装平台包，最后抛上面那句。
+- 上游 x64 的 payload 只有 `bin/`，ICU 是**静态**链进去的（`readelf -d`：只有 libc/libm/libpthread）。
+  我们的 riscv64 二进制是**动态**链 ICU 的（`NEEDED: libicui18n.so.74, libicuuc.so.74`），
+  rpath `$ORIGIN/../lib:$ORIGIN/lib`。在 payload 里就地跑没问题（`payload/lib` 在），
+  但被拷到 `<wrapper>/bin/opencode.exe` 之后 `../lib` 指向 `<wrapper>/lib` —— 不存在。
+
+修法：build 把 `out/bun/lib` 里的三个 ICU 库同时铺进 **payload 和 wrapper**（`out/wrapper/lib`），
+保持"发布的 JavaScript 与上游逐字节相同"这条不变量（不改 postinstall.mjs）。
+代价是 wrapper 从 3.4KB 变成 ~35MB —— 只在 riscv64 上，且换来上游 launcher 原样可用。
+
+更重要的是补上了 CI 的盲区：**test 步骤现在离线重放整个安装**——搭一个
+`node_modules/@opencode/{cli,cli-linux-riscv64}`，套上 publish 会加的两处 manifest 改动，
+跑 `node postinstall.mjs`，再执行 `bin/opencode.exe --version`。之前这个洞是硬件验证最先发现的，
+因为本地所有步骤跑的都是"二进制在它自己包里"的路径。
+
+规则已写进 `docs/recipe-spec.md` §6.8（payload 自包含 = 可被拷贝的契约）。
+
+## 9. 重发之后 fetch 读回了自己的发布件
+
+按 §8 的结论重发 wrapper 之后，下一次构建死在了 **fetch**：
+
+```
+ERROR: @opencode/cli@2.6.3 tarball digest mismatch
+  expected 1cf3c0605b4059ea...
+  actual   541aa0c9353fe7d0...
+```
+
+原因不是字节错了，是**读错了地方**：fetch 用 `$REGISTRY`（group）下载 wrapper 底稿，而 group 现在回答的是这个仓库自己重发的
+`@opencode/cli@2.6.3`（带 `lib/`），钉住的 sha512 描述的是上游 npmjs 的 tarball。重发之前 group 只是透传上游，所以一直对得上；
+重发之后就是"用自己的产物对上游的摘要做校验"。
+
+修法：wrapper 底稿改从 `RUYI_NPM_BASELINE`（npmjs）取。这正是 lightningcss 和 rolldown 早就这么做的原因，
+opencode 是唯一一个没跟上的（`fetch_package` 现在接受第三个参数 `[registry]`，默认仍是 group —— 六个载荷是本仓库的构建，必须走 group）。
+
+新门禁 `tests/test_fetch_digests.py`：凡是 fetch 里出现 `sha512sum|sha256sum|shasum` 的配方，必须同时出现
+`RUYI_NPM_BASELINE`；并钉住 opencode 的 wrapper 下载使用的是 `$BASELINE`、而 `fetch_package` 的默认仍是 group。
+断言的错误信息把这条讲明白：group 在配方发布之后会回答本仓库的重发件，用它去校验上游摘要永远会失败。
+
+本机整链复跑（fetch/patch/build/test）全 exit=0。门禁：render 16 配方 0 失败、mirrors 0、patches 0、690 单测全绿。
+
+## 10. test 步骤用了它拿不到的 TMP_DIR
+
+build 成功后 test 立刻死在第一行：
+
+```
+[test] the wrapper's postinstall contract
+/w/.rendered/action/steps/test.sh: line 39: TMP_DIR: unbound variable
+```
+
+`TMP_DIR` 只有 **fetch** 步骤拿得到（模板里 `-e TMP_DIR=.fetch-tmp` 只出现在 fetch 的 `docker run` 里）。
+我在 §8 的离线重放里复用了它，而 test/build 步骤没有这个变量。改成 `mktemp -d "${TMPDIR:-/tmp}/..."` + `trap` 清理。
+
+真正该被追问的是**为什么门禁没拦住**。`tests/test_step_env.py` 里本来就有"步骤不得引用框架没导出的变量"这条规则，
+它对 `$TMP_DIR` 一声不响 —— 因为 `_SINGLE_QUOTED = re.compile(r"'[^']*'")` 会**跨行**配对撇号：一个命令里的
+`'` 和另一个命令里的 `'` 之间的整段正文都被当成字面量跳过了，而这段正文里正好包含我的变量引用。
+
+两处修正：
+
+- 撇号扫描改成**行内**（`"'[^'\n]*'"`）。立刻多报两处：opencode test 的 `$TMP_DIR`（真 bug），
+  和 codex build 的 `$CODEX_BUILD_JOBS`（假阳性：`[ -n "${CODEX_BUILD_JOBS:-}" ] && jobs="$CODEX_BUILD_JOBS"`，
+  裸引用就在刚证明它非空的那一行上，`set -u` 不会触发）。
+- 给假阳性加一条精确豁免：同一行里出现过 `${NAME:-` 或 `${NAME:+` 的裸引用不算违规。新增两个回归测试钉住
+  "撇号不能吞掉后文"和"受保护的裸引用不算违规"。
+
+本机用与 CI 完全相同的环境单跑 test 步骤（`-w /w/src`、只给 action 真会给的变量、模板的 `-e -o pipefail`）：
+`[test] ok`，含 postinstall 离线重放（`copied binary runs: opencode v2.6.3`）。
+门禁：render 16 配方 0 失败、mirrors 0、patches 0、692 单测全绿。

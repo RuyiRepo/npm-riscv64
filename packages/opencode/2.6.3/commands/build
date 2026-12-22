@@ -176,6 +176,15 @@ test -x "$OUT_DIR/cli-linux-riscv64/bin/opencode" || {
 mkdir -p "$OUT_DIR/cli-linux-riscv64/lib"
 cp -a "$OUT_DIR/bun/lib/." "$OUT_DIR/cli-linux-riscv64/lib/"
 
+# ...and beside the wrapper's bin/ too. The riscv64 build links ICU dynamically (the port's
+# bun does; upstream's x64 build links it statically, which is why their payload is bin/
+# only), while the wrapper's postinstall *copies* the binary to <wrapper>/bin/opencode.exe
+# and runs --version there. $ORIGIN/../lib then means <wrapper>/lib, so without these files
+# the copy cannot start, postinstall falls back to a network install and finally throws
+# "Failed to install OpenCode" - measured on the physical runner, exit 13.
+mkdir -p "$OUT_DIR/wrapper/lib"
+cp -a "$OUT_DIR/cli-linux-riscv64/lib/." "$OUT_DIR/wrapper/lib/"
+
 file -b "$OUT_DIR/cli-linux-riscv64/bin/opencode" | head -1
 du -sh "$OUT_DIR/cli-linux-riscv64"
 echo "[build] done"
