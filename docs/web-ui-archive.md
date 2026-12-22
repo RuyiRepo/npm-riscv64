@@ -1,8 +1,9 @@
 # Building the web UI archive for a riscv64 opencode payload
 
-> The delivery design for this (embedded vs. separately distributed, and where the bundle is
-> built) is drafted in `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12 and is still open.
-> This page is the procedure that draft depends on, and it works today by hand.
+> Decided 2026-12-22: the bundle is **embedded at build time** and produced in CI (with a
+> published bundle package as the pinned input) - see
+> `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12. Nothing of that is implemented yet, so
+> this page is still the manual procedure, and it is the one S6a measures.
 
 opencode's CLI embeds a browser application ("Rune", a Rust/WebGPU app compiled to
 WebAssembly) and serves it from `opencode serve` at `/`. The bundle is **architecture
