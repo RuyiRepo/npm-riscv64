@@ -105,14 +105,50 @@ for _ in $(seq 1 60); do
     2??|3??|404) break ;;
   esac
 done
-kill $SERVE_PID 2>/dev/null || true
-trap - EXIT
+
+# The web UI has to be checked as a *served* thing, not as a staged directory: the page is
+# embedded into the binary at build time, and a bundle that was staged but not embedded is
+# exactly the failure that looks fine (server up, 404 on /) until a user opens a browser.
+BASE="http://127.0.0.1:$PORT"
+webui_staged=0
+if [ -d "$OUT_DIR/work/webui" ]; then webui_staged=1; fi
 case "$code" in
-  2??|3??) echo "  GET / -> $code (web UI embedded)" ;;
-  404)     echo "  GET / -> 404 (server up; web UI not embedded in this build)" ;;
+  2??|3??)
+    html="$(curl -sfL --max-time 5 "$BASE/" || true)"
+    [ -n "$html" ] || { echo "ERROR: GET / answered $code but no body" >&2; exit 1; }
+    # The three things the page cannot work without: its own boot script, the module, and the
+    # wasm the module loads. app-assets.ts guarantees all four exist; this proves they are
+    # served, which is a different claim.
+    for marker in boot.js app.js; do
+      case "$html" in
+        *"$marker"*) ;;
+        *) echo "ERROR: GET / does not reference $marker - that is not the Rune Web shell" >&2
+           exit 1 ;;
+      esac
+    done
+    for asset in boot.js app.js app_bg.wasm; do
+      read -r status content_type length <<< "$(curl -s -o /dev/null \
+        -w '%{http_code} %{content_type} %{size_download}' --max-time 30 "$BASE/$asset")"
+      case "$status" in
+        200) ;;
+        *) echo "ERROR: GET /$asset answered $status" >&2; exit 1 ;;
+      esac
+      [ "${length:-0}" -gt 0 ] || { echo "ERROR: GET /$asset is empty" >&2; exit 1; }
+      echo "  GET /$asset -> $status $content_type $length B"
+    done
+    echo "  GET / -> $code (web UI embedded and served)" ;;
+  404)
+    if [ "$webui_staged" = "1" ]; then
+      echo "ERROR: a bundle was staged in $OUT_DIR/work/webui but GET / answers 404." >&2
+      echo "  The embed did not happen: --skip-web-ui was passed despite the bundle." >&2
+      exit 1
+    fi
+    echo "  GET / -> 404 (headless build: no bundle was staged, so this is the known state)" ;;
   *)       echo "ERROR: serve did not answer on port $PORT (last code: ${code:-none})" >&2
            tail -20 "$OUT_DIR/serve.log" >&2
            exit 1 ;;
 esac
+kill $SERVE_PID 2>/dev/null || true
+trap - EXIT
 
 echo "[test] ok"

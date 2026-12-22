@@ -94,6 +94,8 @@ Every row is a failure this recipe actually produced once.
 | `TMP_DIR: unbound variable` | a step used a variable the action exports to fetch only | `mktemp -d` in the step; `tests/test_step_env.py` gates it |
 | `ENOENT: …/out/bun/bin/bun` while compiling | `script/build.ts` was handed `$OUT_DIR` as `--outdir` and deleted it before compiling | compile into `$OUT_DIR/.stage`, then move the result into place |
 | `bun:ffi requires the JIT` | the TUI on a JIT-less runtime | not fixable here; the TUI is not shipped |
+| `ERROR: a bundle was staged in out/work/webui but GET / answers 404` | the x64 bundle arrived, the embed did not happen, and the server still answers - just blank | `commands/test` compares the served page with what was staged; check the build log for `--skip-web-ui` |
+| `the bundle belongs to opencode X, this recipe builds Y` | a bundle from another tag: the page would call an API this binary does not have | `scripts/webui_bundle.py check --expect-version` refuses it before the compile (plan §12.4, D-W4) |
 
 ## Republishing
 

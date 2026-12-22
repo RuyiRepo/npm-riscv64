@@ -97,6 +97,23 @@ class WebUiWiringTests(unittest.TestCase):
         self.assertEqual(step["with"]["path"], "src", "src is what the action mounts as /w")
         self.assertIn("opencode", step["if"], "only the opencode recipe embeds it")
 
+    def test_staged_but_not_embedded_is_a_failure(self) -> None:
+        # The dangerous state: a bundle was there, the embed silently did not happen, and the
+        # server still answers - just with 404. Both probes have to see it, and the emulated
+        # one can, because it can compare the served page with what was staged.
+        test_step = read(RECIPE / "commands" / "test")
+        self.assertIn('if [ -d "$OUT_DIR/work/webui" ]; then webui_staged=1; fi', test_step)
+        self.assertIn("a bundle was staged in $OUT_DIR/work/webui but GET / answers 404", test_step)
+        for asset in ("boot.js", "app.js", "app_bg.wasm"):
+            self.assertIn(asset, test_step)
+        # On hardware there is no build tree to compare with, so the claim is only that a
+        # served page is a complete one.
+        verify_step = read(RECIPE / "commands" / "verify")
+        self.assertIn("physical_check web_ui_shell", verify_step)
+        # The check names are built in the loop, so the loop is what is pinned.
+        self.assertIn("for asset in boot.js app.js app_bg.wasm", verify_step)
+        self.assertIn("physical_check \"web_ui_${asset//./_}\" fail", verify_step)
+
     def test_the_driver_reads_its_pins_from_the_tree(self) -> None:
         text = read(DRIVER)
         # A second copy of a version is a version that will disagree with Cargo.lock one day.
