@@ -1,11 +1,28 @@
 {
   "name": "{{name}}",
   "version": "{{version}}",
-  "os": ["{{os}}"],
-  "cpu": ["{{cpu}}"],
-  "libc": ["{{libc}}"],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/n0-computer/iroh-ffi.git"
+  },
+  "os": [
+    "{{os}}"
+  ],
+  "cpu": [
+    "{{cpu}}"
+  ],
+  "libc": [
+    "{{libc}}"
+  ],
   "main": "{{main}}",
-  "files": ["{{main}}"],
-  "engines": { "node": ">=18" },
-  "publishConfig": { "access": "public" }
+  "files": [
+    "{{main}}"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

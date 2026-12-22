@@ -9,7 +9,7 @@
   "os": ["{{os}}"],
   "cpu": ["{{cpu}}"],
   "libc": ["{{libc}}"],
-  "files": ["bin/opencode", "lib"],
+  "files": ["bin/opencode", "lib", "NOTICE-riscv64.md"],
   "engines": {
     "node": ">=20"
   },

@@ -239,3 +239,36 @@ build 成功后 test 立刻死在第一行：
 本机用与 CI 完全相同的环境单跑 test 步骤（`-w /w/src`、只给 action 真会给的变量、模板的 `-e -o pipefail`）：
 `[test] ok`，含 postinstall 离线重放（`copied binary runs: opencode v2.6.3`）。
 门禁：render 16 配方 0 失败、mirrors 0、patches 0、692 单测全绿。
+
+## 11. S5 收尾：notices、支持清单、升级手册
+
+真机通过后按计划的 S5 逐项做：
+
+**许可证三件（OC10）**
+
+1. `packages/opencode/2.6.3/NOTICE-riscv64.md`：写明两个包分别是什么、由什么源码怎么构建、
+   十个组成件的许可与源码地址（opencode MIT、bun 1.4.5 MIT、其 JavaScriptCore LGPL-2.1、ICU 74
+   Unicode-3.0、ripgrep MIT/Unlicense、watcher/fff/bun-pty/pty MIT、iroh MIT 或 Apache-2.0），
+   并明确"TUI 不在交付范围、web UI 走独立归档"——这样"没有 FFmpeg/Ghostty/Zig 义务"是可验证的陈述，
+   `lib/` 里只有 ICU。诚实标出的一处：bun 的 riscv64 端口不是本仓库从源码可复现的（从钉住的 release
+   归档铺开，见 `packages/bun/1.4.5/.stat`），所以 NOTICE 里那句话跟着该 release 走，而不是含糊带过。
+2. `.stat` 增加 `licenses:` 清单（10 条，每条 name/version/license/source/build），`build` 字段回答
+   "这个许可落在 tarball 的哪个文件里"。
+3. 四个载荷模板（`@opencode/pty`、`@parcel/watcher`、`@ff-labs/fff-bun`、`@number0/iroh`）此前
+   发布的 manifest 里 `license` 是空的（实测 group 上读到 `license=None`），补上 license + repository
+   ——字段是元数据，下一次发布生效。
+
+新门禁 `tests/test_notices.py`：清单不许缺字段、每个组成件必须在 NOTICE 里有对应行、NOTICE 必须写明
+TUI 不随包、payload 模板的 `files` 必须列 NOTICE、build 必须把 NOTICE 拷进两个包。这样"notice 写了但
+没发出去"和"清单加了但 notice 没跟"都过不了。
+
+**支持清单**：`scripts/ruyirepo_sync.py` 生成结果里 `@opencode/cli 2.6.3` = `riscv64_glibc`，
+增量一条 `upstream-patch`（指向 `upstream/0001-riscv64-target.patch`，四个文件），`@opencode/pty 0.6.1`
+同理；16 行覆盖 16 个配方。首页/主仓同步是自动流程，无需手改。
+
+**文档**：新增 `docs/opencode-riscv64.md`（安装、能力边界、两个包怎么拼起来、M2 升级手册、故障对照表），
+README 的 layout 段落列出 docs 三篇。故障对照表每一条都是本轮真出现过并修掉的（integrity、InvalidLockfile、
+Failed to install OpenCode、摘要不符、TMP_DIR、outdir 被删、JIT）。
+
+计划文档同步：§8 的 S4/S5 标 ✅ 并补 §11.3 实际结果，S4 的门禁里那句"手工确认 TUI 能进能退"改成事实
+陈述（TUI 因无 JIT 不在交付范围）。门禁：render 16 配方 0 失败、mirrors 0、patches 0、697 单测全绿。

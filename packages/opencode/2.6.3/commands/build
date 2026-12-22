@@ -176,6 +176,18 @@ test -x "$OUT_DIR/cli-linux-riscv64/bin/opencode" || {
 mkdir -p "$OUT_DIR/cli-linux-riscv64/lib"
 cp -a "$OUT_DIR/bun/lib/." "$OUT_DIR/cli-linux-riscv64/lib/"
 
+# The attribution notice travels with both packages (OC10): the payload is a rebuild of
+# upstream's sources with a different runtime and a different set of native libraries, and a
+# user installing @opencode/cli has both packages on disk but no other record of what is in
+# them or where it came from.
+#
+# The path goes through the workspace because build is not given RECIPE_DIR (only fetch, patch
+# and test are); scripts/step_dirs.sh resolves WORKSPACE, so the recipe is
+# $WORKSPACE/packages/<pkg>/<version> exactly as it is checked out.
+NOTICE_FILE="$WORKSPACE/packages/opencode/2.6.3/NOTICE-riscv64.md"
+test -f "$NOTICE_FILE" || { echo "ERROR: no notice at $NOTICE_FILE" >&2; exit 1; }
+cp "$NOTICE_FILE" "$OUT_DIR/cli-linux-riscv64/NOTICE-riscv64.md"
+
 # ...and beside the wrapper's bin/ too. The riscv64 build links ICU dynamically (the port's
 # bun does; upstream's x64 build links it statically, which is why their payload is bin/
 # only), while the wrapper's postinstall *copies* the binary to <wrapper>/bin/opencode.exe
@@ -184,6 +196,7 @@ cp -a "$OUT_DIR/bun/lib/." "$OUT_DIR/cli-linux-riscv64/lib/"
 # "Failed to install OpenCode" - measured on the physical runner, exit 13.
 mkdir -p "$OUT_DIR/wrapper/lib"
 cp -a "$OUT_DIR/cli-linux-riscv64/lib/." "$OUT_DIR/wrapper/lib/"
+cp "$NOTICE_FILE" "$OUT_DIR/wrapper/NOTICE-riscv64.md"
 
 file -b "$OUT_DIR/cli-linux-riscv64/bin/opencode" | head -1
 du -sh "$OUT_DIR/cli-linux-riscv64"
