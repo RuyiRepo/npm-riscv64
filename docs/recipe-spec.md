@@ -792,6 +792,31 @@ Two gates keep this from recurring:
   first (exit 13) while every local step was green, because nothing ran the binary from the
   path a user runs it from.
 
+### 6.9 What a rebuilt package owes its user: attribution
+
+A recipe that *republishes* upstream's bytes wholesale needs no notice - the tarball is
+upstream's, and upstream's own LICENSE files are in it. A recipe that **rebuilds** does: the
+user installs a name and version they recognise, and gets a binary compiled here, against a
+different runtime and a different set of native libraries. Nothing inside the tarball says so.
+
+opencode is the reference implementation (`packages/opencode/2.6.3/`):
+
+| where | what | why there |
+| --- | --- | --- |
+| `NOTICE-riscv64.md` | prose: what each package is, how it was built, every component with version/license/source, what is deliberately **not** shipped, and where the sources are | the user sees it after `npm install`, next to the files it describes |
+| `.stat` → `licenses:` | the same list as data (`name`, `version`, `license`, `source`, `build`) | answers "what is in this tarball, under what license" without reading prose, and `build` says which file each license attaches to |
+| `commands/build` | copies the notice into the payload **and** the wrapper | npm packs only what is in the tree it is handed, so a notice that exists in the recipe directory and not in the artifact is not shipped at all |
+| `tests/test_notices.py` | inventory ⇄ notice ⇄ manifest ⇄ build | the four cannot drift: a component added to the inventory must reach the notice, and the notice must be listed in the payload's `files` and copied by the build |
+
+Two details are worth copying rather than reinventing:
+
+* **state the gap explicitly.** The notice says the TUI is not shipped and why; that single
+  sentence is what makes "this tarball carries no FFmpeg, Ghostty or Zig code" checkable
+  instead of a claim.
+* **say which parts are not reproducible here.** opencode's riscv64 bun is laid out from a
+  pinned release archive of a third-party port (`packages/bun/1.4.5/.stat`), so the notice
+  points at that release rather than implying this repository could rebuild that runtime.
+
 ## 7. What the renderer generates
 
 ```bash
