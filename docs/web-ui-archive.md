@@ -12,12 +12,13 @@ toolchain that has nothing to do with riscv64:
 
 | Needs | Why | Note |
 | --- | --- | --- |
-| `rustup` + `wasm32-unknown-unknown` | `cargo build -p opencode-web --lib --target wasm32-unknown-unknown` | the target must be installed, not just rustc |
-| `wasm-bindgen-cli` at **Cargo.lock's** version (2.6.3 → 0.2.129) | generates `app.js`/`app_bg.wasm` | a version mismatch is rejected by `web.ps1` before it builds anything |
-| Binaryen `wasm-opt` (optional) | the `-Oz` size pass | downloaded automatically into `~/.cache/binaryen` on Linux x86_64 |
+| `rustup` + `wasm32-unknown-unknown` | `cargo build -p opencode-web --lib --target wasm32-unknown-unknown` | the target must be installed, not just rustc; `packages/desktop/rust-toolchain.toml` pins **1.99.1**, which rustup installs on first use |
+| `wasm-bindgen-cli` at **Cargo.lock's** version (2.6.3 → 0.2.129) | generates `app.js`/`app_bg.wasm` | a version mismatch is rejected by `web.ps1` before it builds anything; must be on `PATH` (39 s to install on 16 cores) |
+| Binaryen `wasm-opt` (optional) | the `-Oz` size pass | downloaded automatically into `~/.cache/binaryen` on Linux x86_64; in the measured build it ran on every chunk (`-Oz --converge`, 21.27 MB saved on the main module alone) |
 | Node.js 18+ or Bun | drives `scripts/web-*.mjs` (i18n, icons, page assembly, warm workers) | |
-| `pwsh` 7 | `scripts/web.ps1` orchestrates the stages | not on this machine |
-| the desktop workspace's `rune-cli` | splits the wasm into a main module plus lazy chunks | built from `packages/desktop` |
+| `pwsh` 7 | `scripts/web.ps1` orchestrates the stages | the self-contained `powershell-<v>-linux-x64.tar.gz` works; it wants a writable `$HOME` on first run |
+| the desktop workspace's `rune-cli` | splits the wasm into a main module plus lazy chunks | built from the `rune` **git dependency** (`cargo build --locked --release -p rune-cli`, 46 s) |
+| **Zig 0.17.x** | the bundle embeds a terminal emulator; `crates/terminal/build.rs` runs `zig build -Demit-lib-vt=true` (Ghostty) | resolved as `ZIG` → `PATH` → its own download of 0.17.0. Only `0.17.*` is accepted. Handing it `ZIG=<path>` also avoids the download, which extracts with ownership preserved and therefore needs `CAP_CHOWN` |
 
 Because of `pwsh`, this step is done on the x64 side (plan §4 OC4, the hybrid: install and
 build the UI where the tooling is, compile the riscv64 binary where the runtime is).
@@ -40,6 +41,17 @@ The result is a directory holding at least `index.html`, `boot.js`, `app.js` and
 `app_bg.wasm` (`packages/cli/script/app-assets.ts` refuses an incomplete bundle and names
 the missing files).
 
+Measured on 16 cores / 30 GB (2026-12-22, opencode 2.6.3): **30–35 minutes** for a cold build,
+3.4 GB peak RSS, ~2 GB of `target/`, and an **82 MB bundle of 330 files**. Of those, 132 are
+`.br` sidecars (15.0 MB) that `app-assets.ts` skips when it builds the archive - as it also
+skips `.map` and `SHA256SUMS`, so the archive carries 198 files / 65.5 MB, including 2.25 MB
+of `.d.ts` declarations and the bundle's own `THIRD_PARTY_NOTICES.md`.
+
+**The bundle carries no digest file.** `SHA256SUMS` is in that skip list, which reads like
+upstream writes one; it does not. Whatever pins these bytes has to be produced by whoever
+builds the bundle, and it has to live *outside* the directory, because every file inside it
+is embedded in the binary (and then served from `/`).
+
 ## Feeding it to the riscv64 build
 
 The opencode recipe's build step embeds the archive when `OPENCODE_WEB_DIR` points at it:
@@ -49,9 +61,17 @@ OPENCODE_WEB_DIR=/path/to/packages/desktop/target/web \
   # commands/build reads this and drops --skip-web-ui
 ```
 
-Output: `opencode serve` answers `GET /` with the app instead of a bare 404. Nothing else
-in the payload changes - the binary's size grows by the compressed archive (upstream's
-riscv64 payload would be in the same range as the x64 one, ≈190 MB before compression).
+Output: `opencode serve` answers `GET /` with the app instead of a bare 404. Measured on the
+riscv64 payload: the binary goes 191 → 209.4 MB (the archive compresses to 18.4 MB) and the
+payload tarball 98 → **114.3 MB**. The wrapper is unchanged; the UI lives inside the binary,
+not beside it.
+
+```
+GET /            -> 200  text/html        14,506 B
+GET /boot.js     -> 200  text/javascript  70,833 B
+GET /app.js      -> 200  text/javascript 198,287 B
+GET /app_bg.wasm -> 200  application/wasm 28,006,155 B   (8,581,428 B with Accept-Encoding: br)
+```
 
 ## What is lost without it
 
