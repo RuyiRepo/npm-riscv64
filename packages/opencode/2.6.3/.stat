@@ -148,6 +148,24 @@ licenses:
     license: MIT OR Apache-2.0
     source: https://github.com/n0-computer/iroh-ffi
     build: "the iroh binding, loaded at runtime"
+  # The browser app (plan §12). It is built from the same MIT sources as the CLI, so the
+  # license is not a new obligation - the *disclosure* is: a payload that answers / with a
+  # page carries a whole web application, compiled to wasm, inside the same file.
+  - name: rune-web
+    version: 2.6.3
+    license: MIT
+    source: https://github.com/anomalyco/opencode (packages/desktop/apps/web)
+    build: "opencode's browser app, embedded in the binary as a brotli archive and served from / by 'opencode serve'"
+  - name: libghostty-vt
+    version: "as built by that project's zig build"
+    license: MIT
+    source: https://github.com/ghostty-org/ghostty
+    build: "the terminal emulator inside that app, compiled to wasm (terminal.wasm)"
+  - name: wasm-bindgen
+    version: "0.2.129 (with Binaryen and Zig 0.17.x)"
+    license: "MIT OR Apache-2.0, Apache-2.0, MIT"
+    source: "https://github.com/wasm-bindgen/wasm-bindgen, https://github.com/WebAssembly/binaryen, https://github.com/ziglang/zig"
+    build: "not shipped: they build the browser app on the x64 side (scripts/build_webui.sh)"
 
 # Hardware verification (D41): a riscv64 glibc machine installs "@opencode/cli" from the
 # group registry and runs the three headless surfaces. The publish registry needs a

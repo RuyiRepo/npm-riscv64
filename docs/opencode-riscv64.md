@@ -42,11 +42,18 @@ with it listed.
 
 | step | what it does |
 | --- | --- |
-| fetch | clones `anomalyco/opencode` at `v2.6.3`; downloads **upstream's** wrapper tarball from the baseline registry (`RUYI_NPM_BASELINE`) and checks its pinned sha512; downloads the six native payloads this project publishes, from the group; writes one lockfile record per republished package |
+| fetch | clones `anomalyco/opencode` at `v2.6.3`; downloads **upstream's** wrapper tarball from the baseline registry (`RUYI_NPM_BASELINE`) and checks its pinned sha512; downloads the six native payloads this project publishes, from the group; stages the Rune Web bundle handed over at `/w/webui` and verifies its version and per-asset digests; writes one lockfile record per republished package |
 | patch | applies `upstream/0001-riscv64-target.patch` (target triple, ripgrep release lookup, PTY payload path) and reshapes `bun.lock` from those records (`scripts/lock_patch.py`) |
 | build | `bun install`, stages the payloads, then `bun build --compile` with this project's riscv64 bun (≈11 min under qemu) into `out/cli-linux-riscv64`; copies the ICU libraries into the payload **and** the wrapper, and the notice into both |
 | test | replays the install offline — a scratch `node_modules/@opencode/{cli,cli-linux-riscv64}`, the manifest edits the publish step applies, `node postinstall.mjs`, then the copied binary's `--version` — and then runs `--version`, `--help`, `run --help`, `acp --help` and a live `serve` probe |
 | publish | publishes the payload, then the wrapper (`cpu` gains `riscv64` via `manifest_append`, `optionalDependencies` gains the payload) |
+
+The browser app is the one input that is not built here (plan §12): it is a wasm32 crate
+driven by a pwsh script, so `scripts/build_webui.sh` builds it on an x64 host in 30-35 minutes
+and `.github/workflows/build.yml` runs that in its own `webui` job. The bundle is architecture
+independent and travels as `/w/webui` + `web-bundle.json`; embedding it costs **+16 MB** in the
+published payload tarball (98 → 114 MB). `WEBUI_REQUIRED` in `commands/{fetch,build}` decides
+whether a build without one fails or merely says so; it is `0` until that job has run green.
 
 Two consequences are worth knowing before touching this recipe:
 

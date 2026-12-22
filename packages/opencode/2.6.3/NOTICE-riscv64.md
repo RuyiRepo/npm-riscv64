@@ -28,6 +28,9 @@ The wrapper's JavaScript is byte-for-byte upstream's: no file in it was edited.
 | `@opencode/pty` (pty daemon) | 0.6.1 | MIT | https://github.com/anomalyco/opencode |
 | `@ff-labs/fff-bun` | 0.10.5 | MIT | https://github.com/dmtrKovalenko/fff |
 | `@number0/iroh` | 1.2.0 | MIT OR Apache-2.0 | https://github.com/n0-computer/iroh-ffi |
+| rune-web | 2.6.3 | MIT | https://github.com/anomalyco/opencode (`packages/desktop/apps/web`) |
+| libghostty-vt | as built by that project | MIT | https://github.com/ghostty-org/ghostty |
+| wasm-bindgen (with Binaryen and Zig) | 0.2.129, auto-downloaded, 0.17.x | MIT OR Apache-2.0, Apache-2.0, MIT | build tools, not shipped |
 
 Each of those is built by its own recipe in this repository (`packages/<name>/<version>/`),
 and any source change this project makes is a patch in that recipe's `upstream/` directory.
@@ -41,8 +44,13 @@ the provenance of the JavaScriptCore copy inside it follows that release.
   `@opentui/core` installs a native callback as it loads, which the interpreter-only
   JavaScriptCore refuses. `serve`, `run` and `acp` are shipped; the TUI is not built at all,
   so no FFmpeg, Ghostty or Zig code from that path is in these packages.
-* **The web UI.** It is architecture independent and is distributed as a separate archive
-  (`docs/web-ui-archive.md`); a payload built without it answers `GET /` with 404.
+* **The web UI, in payloads built without it.** The browser app is architecture independent,
+  so one bundle built on x64 (`scripts/build_webui.sh`) is embedded into every platform's
+  payload; while a build is allowed to go without one, such a payload answers `GET /` with
+  404 and says so in its build log. When it *is* embedded, the app and its own third-party
+  notices travel inside the binary: `GET /THIRD_PARTY_NOTICES.md` from a running
+  `opencode serve` serves the list this project did not write, for the crates that app is
+  built from.
 
 ## Getting the sources
 
