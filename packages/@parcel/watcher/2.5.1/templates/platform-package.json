@@ -1,11 +1,30 @@
 {
   "name": "{{name}}",
   "version": "{{version}}",
-  "os": ["{{os}}"],
-  "cpu": ["{{cpu}}"],
-  "libc": ["{{libc}}"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/parcel-bundler/watcher.git"
+  },
+  "os": [
+    "{{os}}"
+  ],
+  "cpu": [
+    "{{cpu}}"
+  ],
+  "libc": [
+    "{{libc}}"
+  ],
   "main": "{{main}}",
-  "files": ["{{main}}", "README.md", "LICENSE"],
-  "engines": { "node": ">= 10.0.0" },
-  "publishConfig": { "access": "public" }
+  "files": [
+    "{{main}}",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">= 10.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

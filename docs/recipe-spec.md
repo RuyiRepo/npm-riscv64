@@ -792,6 +792,72 @@ Two gates keep this from recurring:
   first (exit 13) while every local step was green, because nothing ran the binary from the
   path a user runs it from.
 
+### 6.9 What a rebuilt package owes its user: attribution
+
+A recipe that *republishes* upstream's bytes wholesale needs no notice - the tarball is
+upstream's, and upstream's own LICENSE files are in it. A recipe that **rebuilds** does: the
+user installs a name and version they recognise, and gets a binary compiled here, against a
+different runtime and a different set of native libraries. Nothing inside the tarball says so.
+
+opencode is the reference implementation (`packages/opencode/2.6.3/`):
+
+| where | what | why there |
+| --- | --- | --- |
+| `NOTICE-riscv64.md` | prose: what each package is, how it was built, every component with version/license/source, what is deliberately **not** shipped, and where the sources are | the user sees it after `npm install`, next to the files it describes |
+| `.stat` → `licenses:` | the same list as data (`name`, `version`, `license`, `source`, `build`) | answers "what is in this tarball, under what license" without reading prose, and `build` says which file each license attaches to |
+| `commands/build` | copies the notice into the payload **and** the wrapper | npm packs only what is in the tree it is handed, so a notice that exists in the recipe directory and not in the artifact is not shipped at all |
+| `tests/test_notices.py` | inventory ⇄ notice ⇄ manifest ⇄ build | the four cannot drift: a component added to the inventory must reach the notice, and the notice must be listed in the payload's `files` and copied by the build |
+
+Two details are worth copying rather than reinventing:
+
+* **state the gap explicitly.** The notice says the TUI is not shipped and why; that single
+  sentence is what makes "this tarball carries no FFmpeg, Ghostty or Zig code" checkable
+  instead of a claim.
+* **say which parts are not reproducible here.** opencode's riscv64 bun is laid out from a
+  pinned release archive of a third-party port (`packages/bun/1.4.5/.stat`), so the notice
+  points at that release rather than implying this repository could rebuild that runtime.
+
+### 6.10 An input that is not built here
+
+Some inputs cannot be built by a recipe at all. opencode's browser app is one: it is a wasm32
+crate orchestrated by a PowerShell script, so it needs an x64 host and no docker - the exact
+inverse of every recipe in this repository. The riscv64 bun port (`packages/bun`) is another,
+produced out of band and consumed by name and digest.
+
+Such an input enters a recipe by a **file convention**, never an environment variable:
+
+```
+/w/webui/            the artifact itself
+/w/web-bundle.json   its identity: the recipe version it belongs to, its source revision,
+                     the tool versions that built it, and a digest per file
+```
+
+`commands/fetch` stages it into `out/work/`, verifying it first; `commands/build` verifies it
+again before spending its compile time. Four rules make this work, and each of them exists
+because the alternative fails silently:
+
+| rule | why |
+| --- | --- |
+| the identity file lives **beside** the artifact, not inside it | a build input that is packed into the product (as this one is) would otherwise ship its own provenance to users, and be served from `/` |
+| the digest list covers exactly what the product carries | a list that includes files the packer skips (`*.br`, `*.map`) fails on a rebuild that touched only a sidecar |
+| the artifact's version is compared with the recipe's, and a mismatch **fails** | a bundle from another tag embeds cleanly and calls an API the binary does not have |
+| the digest appears in the step's **own text** (a pinned constant), not in a run-time variable | `scripts/build_key.py` hashes the rendered step bodies, so the cache follows the pin without an extra `--extra` argument to forget |
+
+The tool that produces such artifacts belongs in `scripts/` (here `build_webui.sh`), not in a
+recipe, and it should read its pins from the tree rather than repeat them: the Rust channel
+comes from `rust-toolchain.toml`, `wasm-bindgen`'s version from `Cargo.lock` - the same pair
+the upstream build script itself rejects a mismatch on.
+
+"From the tree" means from the **upstream source tree, which is not in this repository**. The
+consequence is worth stating because it cost a CI round: a workflow step cannot read those
+pins - they do not exist until the clone - so the pins *and the toolchain installation that
+depends on them* have to live inside the driver, behind a flag (`--install-tools`). A step in
+YAML that hard-codes an upstream path is a step that will fail on its first run.
+
+When the artifact may legitimately be absent, that is a **switch in the recipe** with a
+comment saying when it flips, plus a log line that states what the product cannot do without
+it. "No artifact, no page, and nobody said so" is the state this pattern exists to prevent.
+
 ## 7. What the renderer generates
 
 ```bash

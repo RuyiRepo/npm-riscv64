@@ -75,12 +75,33 @@ for _ in $(seq 1 60); do
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$PORT/" 2>/dev/null || true)"
   case "$code" in 2??|3??|404) break ;; esac
 done
-kill "$serve_pid" 2>/dev/null || true
-trap - EXIT
 case "$code" in
-  2??|3??) physical_check serve "ok (GET / -> $code)" ;;
-  404)     physical_check serve "ok (server answered; web UI not embedded)" ;;
+  2??|3??)
+    # The page is embedded into this binary, so serving it is a fact about the installed
+    # package rather than about the build tree - which is the whole point of a hardware run.
+    # A 200 alone is not enough: what a browser needs is the shell plus the three assets.
+    physical_check web_ui "GET / -> $code"
+    shell="$(curl -sfL --max-time 5 "http://127.0.0.1:$PORT/" || true)"
+    case "$shell" in
+      *boot.js*) physical_check web_ui_shell ok ;;
+      *) physical_check web_ui_shell fail "GET / does not reference boot.js" ;;
+    esac
+    for asset in boot.js app.js app_bg.wasm; do
+      read -r status content_type length <<< "$(curl -s -o /dev/null \
+        -w '%{http_code} %{content_type} %{size_download}' --max-time 30 "http://127.0.0.1:$PORT/$asset")"
+      if [ "$status" = "200" ] && [ "${length:-0}" -gt 0 ]; then
+        physical_fact "web_ui_${asset//./_}" "$status $content_type $length B"
+      else
+        physical_check "web_ui_${asset//./_}" fail "GET /$asset -> $status, ${length:-0} B"
+      fi
+    done ;;
+  404)
+    # Acceptable only while the recipe builds headless payloads on purpose (WEBUI_REQUIRED=0
+    # in commands/{fetch,build}); the hardware run states which one it got instead of deciding.
+    physical_check serve "ok (server answered; this payload is headless, GET / -> 404)" ;;
   *)       physical_check serve fail "no HTTP answer on port $PORT (last: ${code:-none})" ;;
 esac
+kill "$serve_pid" 2>/dev/null || true
+trap - EXIT
 
 echo "[verify] done"

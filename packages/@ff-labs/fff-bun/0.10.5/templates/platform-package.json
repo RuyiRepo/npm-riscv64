@@ -1,10 +1,25 @@
 {
   "name": "{{name}}",
   "version": "{{version}}",
-  "os": ["{{os}}"],
-  "cpu": ["{{cpu}}"],
-  "libc": ["{{libc}}"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dmtrKovalenko/fff.git"
+  },
+  "os": [
+    "{{os}}"
+  ],
+  "cpu": [
+    "{{cpu}}"
+  ],
+  "libc": [
+    "{{libc}}"
+  ],
   "main": "{{main}}",
-  "files": ["{{main}}"],
-  "publishConfig": { "access": "public" }
+  "files": [
+    "{{main}}"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }

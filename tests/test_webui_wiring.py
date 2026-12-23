@@ -1,0 +1,155 @@
+"""How the web UI bundle travels from the x64 build to the riscv64 payload (S6b).
+
+The mechanism has three parts and each one has a way of going quiet if it is edited wrong:
+
+  * the bundle arrives by a **file convention** (`/w/webui` beside the source tree), not by an
+    environment variable - so `commands/build` must not grow a second way in;
+  * it is **verified** (version and digests) before the eleven-minute compile, not after;
+  * `WEBUI_REQUIRED` is one switch in **two** files, and a payload without the page is only
+    acceptable while that switch is 0 - it is flipped after the CI job has run green, so the
+    two constants disagreeing is how "no UI" silently becomes permanent.
+
+This file is about the wiring, not about the bundle format: `tests/test_webui_bundle.py`
+covers the tool that does the verifying.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import yaml  # noqa: E402
+
+RECIPE = REPO_ROOT / "packages" / "opencode" / "2.6.3"
+FETCH = RECIPE / "commands" / "fetch"
+BUILD = RECIPE / "commands" / "build"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build.yml"
+DRIVER = REPO_ROOT / "scripts" / "build_webui.sh"
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def required_switch(text: str) -> str:
+    match = re.search(r"^WEBUI_REQUIRED=(\d+)$", text, re.MULTILINE)
+    assert match, "no WEBUI_REQUIRED constant"
+    return match.group(1)
+
+
+class WebUiWiringTests(unittest.TestCase):
+    def test_the_bundle_arrives_by_a_file_convention_not_an_environment_variable(self) -> None:
+        for path in (FETCH, BUILD):
+            text = read(path)
+            for name in ("OPENCODE_WEB_DIR", "OPENCODE_WEBUI_DIR", "OPENCODE_WEBUI_REQUIRED"):
+                self.assertNotIn(
+                    f"${{{name}",
+                    text,
+                    f"{path.name} expands {name}: the second way in is a second thing to keep right",
+                )
+                self.assertNotIn(f'"${name}"', text, f"{path.name} expands {name}")
+        self.assertIn('dropped="$SRC_DIR/../webui"', read(FETCH))
+        self.assertIn('WEBUI_DIR="$OUT_DIR/work/webui"', read(BUILD))
+
+    def test_the_bundle_is_verified_against_the_recipe_version(self) -> None:
+        for path in (FETCH, BUILD):
+            text = read(path)
+            self.assertIn("scripts/webui_bundle.py", text)
+            self.assertIn('--expect-version "$VERSION"', text, f"{path.name} does not check the version")
+
+    def test_the_skip_switch_is_one_value_in_two_files_and_off_until_ci_proves_it(self) -> None:
+        # 0 = a headless payload is acceptable and says so; 1 = no bundle, no build. Both files
+        # read it, so letting them drift would either fail a build that should pass or, worse,
+        # publish a payload whose only UI is a 404 without anyone deciding that.
+        self.assertEqual(required_switch(read(FETCH)), required_switch(read(BUILD)))
+        self.assertEqual(required_switch(read(BUILD)), "0", "flip both constants together, after the CI job is green")
+
+    def test_a_missing_bundle_is_said_out_loud(self) -> None:
+        self.assertIn("this payload will answer / with 404", read(FETCH))
+        self.assertIn("the payload will answer / with 404", read(BUILD))
+
+    def test_the_workflow_builds_the_bundle_on_its_own_runner(self) -> None:
+        workflow = yaml.safe_load(read(WORKFLOW))
+        job = workflow["jobs"]["webui"]
+        # A separate label on purpose: RISCV_RUNNER may name an arm64 or riscv64 host, which is
+        # fine for containerised recipes and useless for a native wasm toolchain.
+        self.assertIn("WEBUI_RUNNER", job["runs-on"])
+        self.assertIn("opencode", job["if"])
+        steps = job["steps"]
+        self.assertTrue(any("scripts/build_webui.sh" in str(step.get("run", "")) for step in steps))
+        upload = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact")]
+        self.assertEqual(len(upload), 1)
+        self.assertEqual(upload[0]["with"]["name"], "opencode-webui")
+
+    def test_the_build_job_receives_the_bundle_before_the_action_runs(self) -> None:
+        workflow = yaml.safe_load(read(WORKFLOW))
+        steps = workflow["jobs"]["build"]["steps"]
+        names = [step.get("name", "") for step in steps]
+        drop = names.index("Provide the web UI bundle")
+        run = names.index("Run composite action")
+        self.assertLess(drop, run, "the bundle has to be in the workspace before fetch runs")
+        step = steps[drop]
+        self.assertEqual(step["with"]["path"], "src", "src is what the action mounts as /w")
+        self.assertIn("opencode", step["if"], "only the opencode recipe embeds it")
+
+    def test_staged_but_not_embedded_is_a_failure(self) -> None:
+        # The dangerous state: a bundle was there, the embed silently did not happen, and the
+        # server still answers - just with 404. Both probes have to see it, and the emulated
+        # one can, because it can compare the served page with what was staged.
+        test_step = read(RECIPE / "commands" / "test")
+        self.assertIn('if [ -d "$OUT_DIR/work/webui" ]; then webui_staged=1; fi', test_step)
+        self.assertIn("a bundle was staged in $OUT_DIR/work/webui but GET / answers 404", test_step)
+        for asset in ("boot.js", "app.js", "app_bg.wasm"):
+            self.assertIn(asset, test_step)
+        # On hardware there is no build tree to compare with, so the claim is only that a
+        # served page is a complete one.
+        verify_step = read(RECIPE / "commands" / "verify")
+        self.assertIn("physical_check web_ui_shell", verify_step)
+        # The check names are built in the loop, so the loop is what is pinned.
+        self.assertIn("for asset in boot.js app.js app_bg.wasm", verify_step)
+        self.assertIn("physical_check \"web_ui_${asset//./_}\" fail", verify_step)
+
+    def test_the_workflow_never_reads_upstreams_tree(self) -> None:
+        """This repository does not contain packages/desktop; only the clone does.
+
+        Measured failure: the first version of the webui job had a "Install the wasm
+        toolchain" step that read packages/desktop/rust-toolchain.toml from the checkout, and
+        CI died with "sed: can't read packages/desktop/rust-toolchain.toml". The pins belong in
+        the driver, which reads them *after* cloning - `--install-tools` is how the workflow
+        asks for them to be installed.
+        """
+        job = yaml.safe_load(read(WORKFLOW))["jobs"]["webui"]
+        runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        self.assertNotIn("packages/desktop", runs, "the workflow reads a path that is not in this repository")
+        self.assertIn("--install-tools", runs, "the workflow has to ask for the toolchain install")
+        # And the install has to be the driver's, not a second copy in YAML.
+        self.assertIn("--install-tools", read(DRIVER))
+
+    def test_the_driver_installs_only_what_it_can_pin(self) -> None:
+        text = read(DRIVER)
+        # The channel and the wasm-bindgen version come from the clone; the target has to be
+        # added to *that* toolchain, or cargo builds the pinned one without a std.
+        self.assertIn('rustup toolchain install "$rust_channel"', text)
+        self.assertIn('rustup target add wasm32-unknown-unknown --toolchain "$rust_channel"', text)
+        self.assertIn('cargo install wasm-bindgen-cli --locked --root "$OUT/.toolchain/wasm-bindgen"', text)
+        # pwsh and node are not installed here, they are named in a message.
+        self.assertNotIn("apt-get", text)
+        self.assertIn("no pwsh;", text)
+
+    def test_the_driver_reads_its_pins_from_the_tree(self) -> None:
+        text = read(DRIVER)
+        # A second copy of a version is a version that will disagree with Cargo.lock one day.
+        self.assertNotIn("0.2.129", text)
+        self.assertIn('sed -n \'/^name = "wasm-bindgen"$/{n;', text)
+        self.assertIn("rust-toolchain.toml", text)
+        # Zig is the terminal emulator's build tool and only 0.17.x is accepted.
+        self.assertIn("0.17.", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

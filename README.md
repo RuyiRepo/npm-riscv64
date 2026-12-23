@@ -858,5 +858,8 @@ scripts/                    renderer, change detector, recipe helpers
 .github/templates/          the composite action template
 .github/workflows/build.yml the single workflow for pull requests and main
 docs/recipe-spec.md         recipe format specification
+docs/opencode-riscv64.md    opencode on riscv64: install, limits, upgrade manual
+docs/ruyirepo-sync.md       how the published support list is generated
+docs/web-ui-archive.md      building the architecture-independent web UI archive
 tests/                      L0 unit tests, L1 runner, L2 publish checks
 ```

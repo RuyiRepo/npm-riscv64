@@ -94,6 +94,40 @@ jobs:
         if: steps.detect.outputs.self_check == 'true'
         run: python3 scripts/check_mirrors.py
 
+  # The Rune Web bundle opencode's payload embeds (plan §12). Not a recipe: nothing here is
+  # riscv64. It is a wasm32 build driven by a pwsh script, so it runs on an x64 host with no
+  # docker - and only when opencode is being built, because it costs 30-35 minutes.
+  #
+  # WEBUI_RUNNER rather than RISCV_RUNNER on purpose: the build recipes run in riscv64
+  # containers and are happy on an arm64 or riscv64 host with binfmt, while this job needs a
+  # host that can run the wasm toolchain natively. Naming it separately is what keeps the two
+  # requirements from being silently assumed equal.
+  webui:
+    name: build the web UI bundle (x64)
+    needs: detect
+    if: contains(fromJSON(needs.detect.outputs.targets).*.pkg, 'opencode')
+    runs-on: ${{ vars.WEBUI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The toolchain is the driver's business, not this file's: the pins it needs
+      # (rust-toolchain.toml's channel, Cargo.lock's wasm-bindgen) live in the opencode source
+      # tree, which this repository does not contain - it is cloned by the driver, so only the
+      # driver can read them. `--install-tools` installs what is missing there and fails with
+      # an instruction for anything it will not install (pwsh, node).
+      - name: Build the bundle
+        run: bash scripts/build_webui.sh --out "$RUNNER_TEMP/webui" --install-tools
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-webui
+          path: |
+            ${{ runner.temp }}/webui/webui
+            ${{ runner.temp }}/webui/web-bundle.json
+          if-no-files-found: error
+          retention-days: 90
+
   build:
     name: build (${{ matrix.target.slug }})
     needs: detect
@@ -366,6 +400,16 @@ jobs:
       #
       # A "publish" target means only the delivery changed. Its tree is restored above
       # and re-packed for the publish job; nothing is fetched, built or tested again.
+      # The bundle is dropped at src/webui, which the action mounts as /w/webui: fetch looks
+      # for it beside the source tree and stages it into out/work/webui, verifying its
+      # version and per-asset digests before eleven minutes of qemu compile.
+      - name: Provide the web UI bundle
+        if: matrix.target.mode != 'publish' && matrix.target.pkg == 'opencode'
+        uses: actions/download-artifact@v4
+        with:
+          name: opencode-webui
+          path: src
+
       - name: Run composite action
         if: matrix.target.mode != 'publish'
         uses: ./.rendered/action

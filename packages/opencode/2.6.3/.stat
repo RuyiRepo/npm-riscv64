@@ -93,6 +93,80 @@ npm_publish:
     token_env: NODE_AUTH_TOKEN
     auth: basic
 
+# The license inventory of the two packages this recipe publishes (OC10, item 3). The same
+# list is what NOTICE-riscv64.md ships to users, in prose; tests/test_notices.py keeps the two
+# from drifting apart. `build` is where each component physically ends up, because "which
+# license applies" is only answerable per file that lands in the tarball.
+licenses:
+  - name: opencode
+    version: 2.6.3
+    license: MIT
+    source: https://github.com/anomalyco/opencode
+    build: "the CLI in bin/opencode (compiled from this source)"
+  - name: bun
+    version: 1.4.5
+    license: MIT
+    source: https://github.com/HNO3Miracle/bun-riscv64
+    build: "the riscv64 runtime the binary embeds (packages/bun/1.4.5)"
+  - name: javascriptcore
+    version: "as bundled by that bun build"
+    license: LGPL-2.1
+    source: https://github.com/oven-sh/bun
+    build: "embedded in the bun runtime"
+  - name: icu
+    version: "74"
+    license: Unicode-3.0
+    source: https://github.com/unicode-org/icu
+    build: "lib/libicu*.so.74, shipped in both packages (rpath $ORIGIN/../lib)"
+  - name: ripgrep
+    version: 16.0.0
+    license: MIT OR Unlicense
+    source: https://github.com/BurntSushi/ripgrep
+    build: "bin/rg, embedded into the binary at build time"
+  - name: "@parcel/watcher"
+    version: 2.5.1
+    license: MIT
+    source: https://github.com/parcel-bundler/watcher
+    build: "the native watcher, loaded at runtime"
+  - name: bun-pty
+    version: 0.4.11
+    license: MIT
+    source: https://github.com/sursaone/bun-pty
+    build: "librust_pty.so, loaded at runtime"
+  - name: "@opencode/pty"
+    version: 0.6.1
+    license: MIT
+    source: https://github.com/anomalyco/opencode
+    build: "the pty daemon, loaded at runtime"
+  - name: "@ff-labs/fff-bun"
+    version: 0.10.5
+    license: MIT
+    source: https://github.com/dmtrKovalenko/fff
+    build: "the search binding, loaded at runtime"
+  - name: "@number0/iroh"
+    version: 1.2.0
+    license: MIT OR Apache-2.0
+    source: https://github.com/n0-computer/iroh-ffi
+    build: "the iroh binding, loaded at runtime"
+  # The browser app (plan §12). It is built from the same MIT sources as the CLI, so the
+  # license is not a new obligation - the *disclosure* is: a payload that answers / with a
+  # page carries a whole web application, compiled to wasm, inside the same file.
+  - name: rune-web
+    version: 2.6.3
+    license: MIT
+    source: https://github.com/anomalyco/opencode (packages/desktop/apps/web)
+    build: "opencode's browser app, embedded in the binary as a brotli archive and served from / by 'opencode serve'"
+  - name: libghostty-vt
+    version: "as built by that project's zig build"
+    license: MIT
+    source: https://github.com/ghostty-org/ghostty
+    build: "the terminal emulator inside that app, compiled to wasm (terminal.wasm)"
+  - name: wasm-bindgen
+    version: "0.2.129 (with Binaryen and Zig 0.17.x)"
+    license: "MIT OR Apache-2.0, Apache-2.0, MIT"
+    source: "https://github.com/wasm-bindgen/wasm-bindgen, https://github.com/WebAssembly/binaryen, https://github.com/ziglang/zig"
+    build: "not shipped: they build the browser app on the x64 side (scripts/build_webui.sh)"
+
 # Hardware verification (D41): a riscv64 glibc machine installs "@opencode/cli" from the
 # group registry and runs the three headless surfaces. The publish registry needs a
 # credential and the read side does not, so they are named separately.

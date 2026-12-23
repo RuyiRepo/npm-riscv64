@@ -6,11 +6,12 @@
 # that can emit a riscv64 executable, so the whole build runs on the target - eleven
 # minutes under qemu, which is cheaper than any alternative that exists.
 #
-# The web UI is skipped (--skip-web-ui) and that is a known gap, not an oversight: the
-# bundle upstream embeds is built from packages/desktop ("Rune Web", a pwsh script), and
-# the CLI only needs it to serve the browser app. Set OPENCODE_WEB_DIR to a directory
-# that holds that bundle to include it; with it, `opencode serve` answers / with the app
-# instead of a bare 404.
+# The web UI comes from fetch: the Rune bundle is architecture independent, so it is built
+# once on x64 (scripts/build_webui.sh) and staged in out/work/webui with a web-bundle.json
+# beside it. It is verified before embedding - version and per-asset digests - because a
+# bundle from another tag serves a page that then calls an API this binary does not have.
+# Without a bundle the payload answers / with a 404, which is stated in the log rather than
+# happening quietly.
 set -euo pipefail
 
 # The action runs this step from the source tree, while SRC_DIR/OUT_DIR are relative to the
@@ -29,6 +30,9 @@ PAYLOADS="${PAYLOADS:-$OUT_DIR/payloads}"
 # No RECIPE_DIR in this step (the build environment carries SRC_DIR and the two
 # registries only), so the version is written down.
 VERSION="${RECIPE_VERSION:-2.6.3}"
+# 0 = a payload without the page is acceptable and says so; 1 = no bundle, no build. Kept in
+# step with the same constant in commands/fetch; it flips when the x64 job is proven (S6b).
+WEBUI_REQUIRED=0
 
 # The port links ICU from a lib directory beside the binary, so a run needs it on the
 # search path; the compiled binary inherits the same layout (rpath $ORIGIN/../lib).
@@ -134,14 +138,31 @@ install -m 0755 "$PAYLOADS/ripgrep-linux-riscv64/bin/rg" \
   "$RG_CACHE/ripgrep-$RG_VERSION-$RG_PLATFORM/rg"
 
 # The web UI is architecture independent: the same Rune bundle is embedded in every
-# platform's payload. Build it once on the x64 side (docs/web-ui-archive.md) and point
-# OPENCODE_WEB_DIR at it; without it the CLI still serves its API, just not the page.
+# platform's payload, so fetch stages the x64-built one in out/work/webui. There is no
+# environment override on purpose - the second way in would be a second thing to keep right.
+WEBUI_DIR="$OUT_DIR/work/webui"
 WEB_FLAG="--skip-web-ui"
-if [ -n "${OPENCODE_WEB_DIR:-}" ]; then
-  test -f "$OPENCODE_WEB_DIR/index.html" || {
-    echo "ERROR: OPENCODE_WEB_DIR=$OPENCODE_WEB_DIR has no index.html" >&2; exit 1; }
-  echo "[build] embedding the web UI from $OPENCODE_WEB_DIR"
+WEB_DIR_ARG=""
+if [ -d "$WEBUI_DIR" ]; then
+  test -f "$WEBUI_DIR/index.html" || {
+    echo "ERROR: $WEBUI_DIR has no index.html; that is not a Rune Web bundle" >&2; exit 1; }
+  # The version check is the point: the page talks to this binary's own API, so a bundle from
+  # another tag embeds cleanly and then fails in the browser, months later.
+  python3 "$WORKSPACE/scripts/webui_bundle.py" check \
+    --dir "$WEBUI_DIR" --expect-version "$VERSION" | sed 's/^/[build] /'
+  echo "[build] embedding the web UI from $WEBUI_DIR"
   WEB_FLAG=""
+  # script/build.ts reads OPENCODE_WEB_DIR; it has to be the staged path, not whatever the
+  # environment happened to carry.
+  WEB_DIR_ARG="$WEBUI_DIR"
+elif [ "$WEBUI_REQUIRED" = "1" ]; then
+  echo "ERROR: no web UI bundle at $WEBUI_DIR, and WEBUI_REQUIRED=1 in this recipe." >&2
+  echo "  scripts/build_webui.sh produces one on x64; fetch stages it from there." >&2
+  exit 1
+else
+  echo "[build] NOTE: no web UI bundle at $WEBUI_DIR - the payload will answer / with 404." >&2
+  echo "  This is the only way to get a headless payload, and it is said out loud so that" >&2
+  echo "  nobody mistakes it for the intended artifact." >&2
 fi
 
 # script/build.ts deletes its --outdir before compiling and then writes <outdir>/<target>/...,
@@ -155,7 +176,7 @@ cd packages/cli
 OPENCODE_TARGET=linux-riscv64 \
 OPENCODE_VERSION="$VERSION" \
 OPENCODE_CHANNEL=latest \
-OPENCODE_WEB_DIR="${OPENCODE_WEB_DIR:-}" \
+OPENCODE_WEB_DIR="$WEB_DIR_ARG" \
   "$BUN" run script/build.ts --skip-install $WEB_FLAG --outdir="$STAGE"
 
 cd "$SRC_DIR"
@@ -176,6 +197,18 @@ test -x "$OUT_DIR/cli-linux-riscv64/bin/opencode" || {
 mkdir -p "$OUT_DIR/cli-linux-riscv64/lib"
 cp -a "$OUT_DIR/bun/lib/." "$OUT_DIR/cli-linux-riscv64/lib/"
 
+# The attribution notice travels with both packages (OC10): the payload is a rebuild of
+# upstream's sources with a different runtime and a different set of native libraries, and a
+# user installing @opencode/cli has both packages on disk but no other record of what is in
+# them or where it came from.
+#
+# The path goes through the workspace because build is not given RECIPE_DIR (only fetch, patch
+# and test are); scripts/step_dirs.sh resolves WORKSPACE, so the recipe is
+# $WORKSPACE/packages/<pkg>/<version> exactly as it is checked out.
+NOTICE_FILE="$WORKSPACE/packages/opencode/2.6.3/NOTICE-riscv64.md"
+test -f "$NOTICE_FILE" || { echo "ERROR: no notice at $NOTICE_FILE" >&2; exit 1; }
+cp "$NOTICE_FILE" "$OUT_DIR/cli-linux-riscv64/NOTICE-riscv64.md"
+
 # ...and beside the wrapper's bin/ too. The riscv64 build links ICU dynamically (the port's
 # bun does; upstream's x64 build links it statically, which is why their payload is bin/
 # only), while the wrapper's postinstall *copies* the binary to <wrapper>/bin/opencode.exe
@@ -184,6 +217,7 @@ cp -a "$OUT_DIR/bun/lib/." "$OUT_DIR/cli-linux-riscv64/lib/"
 # "Failed to install OpenCode" - measured on the physical runner, exit 13.
 mkdir -p "$OUT_DIR/wrapper/lib"
 cp -a "$OUT_DIR/cli-linux-riscv64/lib/." "$OUT_DIR/wrapper/lib/"
+cp "$NOTICE_FILE" "$OUT_DIR/wrapper/NOTICE-riscv64.md"
 
 file -b "$OUT_DIR/cli-linux-riscv64/bin/opencode" | head -1
 du -sh "$OUT_DIR/cli-linux-riscv64"
