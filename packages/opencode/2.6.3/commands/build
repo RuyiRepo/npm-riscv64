@@ -31,8 +31,10 @@ PAYLOADS="${PAYLOADS:-$OUT_DIR/payloads}"
 # registries only), so the version is written down.
 VERSION="${RECIPE_VERSION:-2.6.3}"
 # 0 = a payload without the page is acceptable and says so; 1 = no bundle, no build. Kept in
-# step with the same constant in commands/fetch; it flips when the x64 job is proven (S6b).
-WEBUI_REQUIRED=0
+# step with the same constant in commands/fetch (tests/test_webui_wiring.py asserts they agree).
+# It is 1 since a green pipeline published a 404 payload: the size of the payload is a decision,
+# the presence of the page is not.
+WEBUI_REQUIRED=1
 
 # The port links ICU from a lib directory beside the binary, so a run needs it on the
 # search path; the compiled binary inherits the same layout (rpath $ORIGIN/../lib).

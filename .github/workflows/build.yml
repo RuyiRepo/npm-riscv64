@@ -400,15 +400,33 @@ jobs:
       #
       # A "publish" target means only the delivery changed. Its tree is restored above
       # and re-packed for the publish job; nothing is fetched, built or tested again.
-      # The bundle is dropped at src/webui, which the action mounts as /w/webui: fetch looks
-      # for it beside the source tree and stages it into out/work/webui, verifying its
-      # version and per-asset digests before eleven minutes of qemu compile.
+      # The bundle goes to the *workspace root*, not into src/: the action mounts the workspace
+      # as /w and sets SRC_DIR=src, so the drop-off point fetch reads is /w/webui. src/ would
+      # be wrong twice over - fetch's clone starts with `rm -rf "$SRC_DIR"`, deleting anything
+      # that was put there. (Measured: the first published payload went out headless this way,
+      # and answered / with 404 while every job was green.)
       - name: Provide the web UI bundle
         if: matrix.target.mode != 'publish' && matrix.target.pkg == 'opencode'
         uses: actions/download-artifact@v4
         with:
           name: opencode-webui
-          path: src
+          path: .
+
+      # The artifact is where fetch expects it, checked before eleven minutes of qemu compile
+      # rather than after. With WEBUI_REQUIRED=1 fetch fails on its own if this is missing;
+      # this step exists so the message names the artifact instead of the convention.
+      - name: Check the web UI bundle arrived
+        if: matrix.target.mode != 'publish' && matrix.target.pkg == 'opencode'
+        run: |
+          set -euo pipefail
+          for path in webui/index.html webui/app_bg.wasm web-bundle.json; do
+            if [ ! -f "$path" ]; then
+              echo "ERROR: the opencode-webui artifact did not arrive at $GITHUB_WORKSPACE/$path." >&2
+              echo "  It has to land at the workspace root: the action mounts that as /w." >&2
+              exit 1
+            fi
+          done
+          python3 scripts/webui_bundle.py check --dir webui --expect-version "${{ matrix.target.ver }}"
 
       - name: Run composite action
         if: matrix.target.mode != 'publish'

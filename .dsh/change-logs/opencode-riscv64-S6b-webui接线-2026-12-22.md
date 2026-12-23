@@ -116,6 +116,35 @@ wasm32、装 wasm-bindgen-cli 0.2.129 到 `$OUT/.toolchain/wasm-bindgen`（`wasm
 自报版本）、下载 zig 0.17.0，然后进入构建。`tests/test_webui_wiring.py` 新增两条：workflow 的
 `run:` 里不许出现 `packages/desktop`，且 `--install-tools` 必须在驱动里真被处理。
 
+## 6.2 第一次真机安装：`/` 仍然 404（已修）
+
+流水线全绿，实机 `npm install -g @opencode/cli@2.6.3` 成功后 `curl http://…:4096/` 返回
+**404**，而 `/api/info` 正常——payload 是 headless 的。
+
+根因：下载工件的 `path: src`。
+
+* action 的挂载是 `-v "$GITHUB_WORKSPACE:/w"`、`SRC_DIR=src` —— 所以容器里的 `/w` 是**整个
+  工作区**，`/w/src` 是源码树。我把注释写成"src 就是 /w"，于是工件落到了
+  `$GITHUB_WORKSPACE/src/webui/`；
+* 更糟的是即使位置对了也活不下来：fetch 的第一句是 `rm -rf "$SRC_DIR"`，放在 src/ 里的东西
+  会被自己的 clone 删掉；
+* 而 `WEBUI_REQUIRED=0` 把这一切降级成一条 NOTE，于是"每个作业都绿"和"发出去的是 404 包"
+  同时成立。
+
+修法与教训：
+
+1. `path: .`（工作区根），并在编译前加一步**显式检查**工件是否到位
+   （`webui/index.html`、`webui/app_bg.wasm`、`web-bundle.json` + `--expect-version`），
+   让报错指向工件而不是约定；
+2. **开关翻成 1**：`commands/{fetch,build}` 里 `WEBUI_REQUIRED=1`。这不是"CI 绿了就翻"那么简单
+   —— 那一次绿恰恰是 headless 的绿，翻 1 的意义正是让这类错误**红**，而不是发一个坏包。
+   本机复验：把 drop-in 拿走后 fetch 立刻
+   `ERROR: no web UI bundle for opencode-web-archive@2.6.3 … exit=1`；
+3. `tests/test_webui_wiring.py` 新增两条：下载路径必须是工作区根（且不许含 `src`）、开关必须是 1。
+
+**待办（需要你）**：修好后必须**重新发布** `@opencode/cli-linux-riscv64@2.6.3`
+（同名同版本覆盖已证实可行），否则实机上装的还是旧的 headless 包。
+
 ## 7. 状态的收尾
 
 S6c（探针收紧）已随同批完成：
