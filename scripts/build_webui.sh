@@ -255,6 +255,14 @@ if [ "$PUBLISH" = "1" ]; then
     setup_auth "$registry" "$token_env" "${WEBUI_AUTH:-basic}"
     auth_kind="${WEBUI_AUTH:-basic}"
     have_token=1
+    export NPM_CONFIG_USERCONFIG="$OUT/.npmrc"
+    # And the same credential as an explicit npm config override on every command below. This is
+    # the part that does not depend on any file: measured with no npmrc and no token in the
+    # environment at all, `npm publish --//host/repo/:_auth=<base64>` still sends Basic auth, so
+    # the registry's answer is finally about the credential and not about npm's file lookup.
+    auth_field=_auth
+    [ "$auth_kind" = "basic" ] || auth_field=_authToken
+    auth_override="--$(auth_dart "$registry"):${auth_field}=${!token_env}"
   fi
 
   stage="$OUT/.publish"
@@ -294,7 +302,7 @@ JSON
 
   if [ "$DRY_RUN" = "1" ]; then
     ( cd "$stage" && npm publish --registry "$registry" --dry-run --access public --tag latest \
-      --ignore-scripts --no-audit --no-fund >/dev/null ) || die "npm publish --dry-run failed"
+      "$auth_override" --ignore-scripts --no-audit --no-fund >/dev/null ) || die "npm publish --dry-run failed"
     # A digest that is not in the registry must not be copyable as if it were: a dry run's value
     # goes to a differently named file, and the line says what it is. (Measured: a dry run's
     # digest was copied as a pinned value once already.)
@@ -308,8 +316,21 @@ JSON
     # (ENEEDAUTH, while the same secret publishes every payload).
     echo "[webui] publishing $PACKAGE_NAME@$VERSION to $registry"
     echo "[webui] npm $(npm --version), node $(node --version), userconfig ${NPM_CONFIG_USERCONFIG:-<npm default>}"
+    # Ask npm, not curl, whether npm can authenticate: `npm whoami` uses npm's own config
+    # resolution for this registry. A name back means the credential left the process; npm's
+    # "need auth" then means the registry refused it, and anything else means npm never found it.
+    # Reported, never enforced - a registry without /-/whoami must not block a publish.
+    whoami_out="$(npm whoami --registry "$registry" "$auth_override" 2>&1 || true)"
+    if echo "$whoami_out" | grep -qE "^[A-Za-z0-9._@-]+$" && ! echo "$whoami_out" | grep -qiE "need auth|error"; then
+      echo "[webui] npm authenticates to this registry as $(echo "$whoami_out" | tail -1)"
+    else
+      echo "[webui] npm whoami could not confirm the credential:" >&2
+      echo "$whoami_out" | sed 's/^/    /' | head -3 >&2
+      echo "  (a 401 here with a working credential means npm did not send it; npm reads" >&2
+      echo "   ${NPM_CONFIG_USERCONFIG:-<no userconfig>}, ${HOME}/.npmrc and ${stage}/.npmrc)" >&2
+    fi
     if ! ( cd "$stage" && npm publish --registry "$registry" --access public --tag latest \
-      --ignore-scripts --no-audit --no-fund --loglevel http ); then
+      "$auth_override" --ignore-scripts --no-audit --no-fund --loglevel http ); then
       echo "ERROR: npm publish failed." >&2
       # Two different problems produce npm's "need auth": the registry rejecting the credential,
       # and npm never reading the .npmrc. Its message does not distinguish them, so probe the
@@ -340,7 +361,7 @@ PY
     # pin is only worth writing if the registry will serve it.
     served=""
     for _ in 1 2 3 4 5; do
-      served="$(npm view "$PACKAGE_NAME@$VERSION" dist.integrity --registry "$registry" 2>/dev/null || true)"
+      served="$(npm view "$PACKAGE_NAME@$VERSION" dist.integrity --registry "$registry" "$auth_override" 2>/dev/null || true)"
       [ -n "$served" ] && break
       sleep 3
     done

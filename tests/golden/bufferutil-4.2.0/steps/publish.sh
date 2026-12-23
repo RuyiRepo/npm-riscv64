@@ -37,6 +37,15 @@ trap cleanup EXIT
 # npm looks credentials up by the registry URL it talks to, path included, so the key is
 # the nerf-dart form of that URL ("//host/repository/name/"). A key without the
 # trailing slash makes npm drop the last segment and never match the request.
+# The key npm files a credential under: the nerf-dart form of the registry URL.
+auth_dart() {
+  local dart="${1#*://}"
+  dart="${dart%%\?*}"
+  dart="//$dart"
+  [ "${dart: -1}" = "/" ] || dart="$dart/"
+  printf '%s' "$dart"
+}
+
 setup_auth() {
   local registry="$1" token_env="$2" auth_kind="$3"
   [ -n "$token_env" ] || return 0
@@ -46,10 +55,8 @@ setup_auth() {
   fi
   # npm looks credentials up by the registry URL it talks to, path included:
   # "//host/repository/name/" is the key for a registry at .../repository/name/.
-  local dart="${registry#*://}"
-  dart="${dart%%\?*}"
-  dart="//$dart"
-  [ "${dart: -1}" = "/" ] || dart="$dart/"
+  local dart
+  dart="$(auth_dart "$registry")"
   if [ "$auth_kind" = "basic" ]; then
     # Basic credentials: base64 of user:password, as the registry asks for it
     # (WWW-Authenticate: Basic).

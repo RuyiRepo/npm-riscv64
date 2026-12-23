@@ -27,6 +27,14 @@ on:
         description: "Reuse an opencode source checkout instead of cloning"
         type: string
         default: ""
+      reuse_run_id:
+        description: "Publish the bundle a previous run already built (its run id); empty = build now"
+        type: string
+        default: ""
+      reuse_artifact:
+        description: "Artifact name to reuse (empty = the run's opencode-webui-* artifact)"
+        type: string
+        default: ""
 
 # A later run of the same version replaces the earlier one - the registry accepts that for the
 # same name+version, and the whole point is that the digest changes.
@@ -47,6 +55,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Re-publishing a bundle a run already built costs a download instead of 15-30 minutes of
+      # Rust: the `webui` job in build.yml uploads the same tree, and --from-dir verifies it
+      # (version, asset list, per-asset digests) before publishing a byte of it.
+      - name: Fetch a previous run's bundle
+        if: inputs.reuse_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.reuse_run_id }}
+          pattern: ${{ inputs.reuse_artifact || 'opencode-webui-*' }}
+          path: ${{ runner.temp }}/webui
+          merge-multiple: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A downloaded artifact carries the *old* run's digest file, and the summary below reads
+      # that file to decide whether to say "Published". Losing it here is what keeps the answer
+      # about this run.
+      - name: Forget the previous run's verdict
+        if: inputs.reuse_run_id != ''
+        run: rm -f "$RUNNER_TEMP"/webui/webui-integrity*.txt
+
       # --install-tools installs rustup/the pinned channel + wasm32 + wasm-bindgen-cli, reading
       # every version from the opencode source tree it clones. pwsh and node come from the
       # runner image; the script stops with a message naming whichever is missing.
@@ -58,7 +86,13 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
         run: |
           set -euo pipefail
-          args=(--out "$RUNNER_TEMP/webui" --install-tools --publish)
+          if [ -n "${{ inputs.reuse_run_id }}" ]; then
+            # --source ci: only CI produces the artifact this path accepts, and the manifest must
+            # keep saying so - a re-published bundle is still the bundle that run built.
+            args=(--from-dir "$RUNNER_TEMP/webui" --publish --source ci)
+          else
+            args=(--out "$RUNNER_TEMP/webui" --install-tools --publish)
+          fi
           if [ -n "${{ inputs.version }}" ]; then args+=(--version "${{ inputs.version }}"); fi
           if [ -n "${{ inputs.source_dir }}" ]; then
             args+=(--source-dir "${{ inputs.source_dir }}" --skip-clone)

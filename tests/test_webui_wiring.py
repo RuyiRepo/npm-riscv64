@@ -31,6 +31,7 @@ BUILD = RECIPE / "commands" / "build"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build.yml"
 WORKFLOW_PUBLISH = REPO_ROOT / ".github" / "workflows" / "webui-publish.yml"
 DRIVER = REPO_ROOT / "scripts" / "build_webui.sh"
+PUBLISH_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "webui-publish.yml"
 
 
 def read(path: Path) -> str:
@@ -289,6 +290,40 @@ class WebUiWiringTests(unittest.TestCase):
         self.assertIn('( cd "$stage" && npm publish --registry "$registry"', driver)
         proven = (REPO_ROOT / "scripts" / "publish_template.sh").read_text(encoding="utf-8")
         self.assertIn('npm publish "$abs_dir"', proven, "the proven form changed; re-check the driver against it")
+
+    def test_the_publish_does_not_depend_on_npm_reading_a_file(self) -> None:
+        """The credential is also passed as an explicit npm config override.
+
+        Measured: with no npmrc and no token in the environment, `npm publish
+        --//host/repo/:_auth=<base64>` still sends Basic auth. Two CI runs failed with npm's
+        "need auth" while every file it was supposed to read had the line, and that message is
+        what npm also prints when the registry rejects a credential - so the command line is the
+        one channel whose failure cannot be mistaken for the other.
+        """
+        driver = read(DRIVER)
+        self.assertIn('auth_override="--$(auth_dart "$registry"):${auth_field}=${!token_env}"', driver)
+        for call in ['npm publish --registry "$registry" --dry-run', 'npm whoami --registry "$registry"',
+                     'npm publish --registry "$registry" --access public', 'npm view "$PACKAGE_NAME@$VERSION"']:
+            line = next((ln for ln in driver.splitlines() if call in ln), None)
+            self.assertIsNotNone(line, f"no call found: {call}")
+        self.assertEqual(driver.count('"$auth_override"'), 4, "every registry call carries the override")
+        # One place knows the nerf-dart rule; the driver asks it rather than repeating it.
+        self.assertIn("auth_dart()", read(REPO_ROOT / "scripts" / "auth_function.sh"))
+
+    def test_the_publish_workflow_can_publish_a_bundle_a_run_already_built(self) -> None:
+        workflow = read(PUBLISH_WORKFLOW)
+        self.assertIn("reuse_run_id", workflow)
+        self.assertIn("actions/download-artifact@v4", workflow)
+        self.assertIn("run-id: ${{ inputs.reuse_run_id }}", workflow)
+        self.assertIn("merge-multiple: true", workflow)
+        # The reused path must not install a toolchain it will not use.
+        reuse_branch = workflow[workflow.index('if [ -n "${{ inputs.reuse_run_id }}" ]; then'):]
+        reuse_branch = reuse_branch[: reuse_branch.index("\n          else\n")]
+        self.assertIn("--from-dir", reuse_branch)
+        self.assertNotIn("--install-tools", reuse_branch)
+        # A downloaded artifact holds the old run's digest file, which decides the summary's
+        # verdict; it has to go before this run can claim anything.
+        self.assertIn('"$RUNNER_TEMP"/webui/webui-integrity*.txt', workflow)
 
     def test_the_publish_carries_auth_twice_and_can_explain_a_failure(self) -> None:
         driver = read(DRIVER)
