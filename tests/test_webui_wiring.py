@@ -256,11 +256,13 @@ class WebUiWiringTests(unittest.TestCase):
         self.assertIn("DRY RUN: nothing was published", text)
         # The readback: publish is not done until the registry reports the same digest.
         self.assertIn('npm view "$PACKAGE_NAME@$VERSION" dist.integrity', text)
-        self.assertIn("registry readback matches", text)
-        # And the "pin this" line lives inside the published branch only.
-        published = text[text.index('echo "$integrity" > "$OUT/webui-integrity.txt"'):]
+        self.assertIn("registry reports: $served", text)
+        # And the "pin this" line lives inside the published branch only: the value pinned is
+        # whatever the registry reports, and it is printed after the readback.
+        self.assertIn('echo "$served" > "$OUT/webui-integrity.txt"', text)
+        published = text[text.index('echo "$served" > "$OUT/webui-integrity.txt"'):]
         self.assertIn("pin this in packages/opencode", published)
-        dry = text[text.index('echo "$integrity" > "$OUT/webui-integrity-dry-run.txt"'):text.index('echo "$integrity" > "$OUT/webui-integrity.txt"')]
+        dry = text[text.index('echo "$local_integrity" > "$OUT/webui-integrity-dry-run.txt"'):text.index('echo "$served" > "$OUT/webui-integrity.txt"')]
         self.assertNotIn("pin this in packages/opencode", dry)
 
     def test_the_workflow_summary_states_the_status(self) -> None:
@@ -271,6 +273,33 @@ class WebUiWiringTests(unittest.TestCase):
         self.assertIn("do not pin it", summary)
         upload = next(step for step in job["steps"] if step.get("name", "").startswith("Upload"))
         self.assertIn("dry-run", upload["with"]["name"], "the artifact name has to say which one it is")
+
+    def test_the_publish_uses_the_form_the_recipes_proved(self) -> None:
+        """Publish the directory, not a tarball path.
+
+        scripts/publish_template.sh has published every package in this repository with
+        `npm publish <dir>`; the bundle job failed with ENEEDAUTH doing it from a tarball path.
+        Whatever the difference is inside npm, the fix is not to be the second way.
+        """
+        driver = read(DRIVER)
+        publish_calls = [line for line in driver.splitlines() if "npm publish" in line and "--dry-run" not in line]
+        self.assertTrue(publish_calls, "no publish call found")
+        for line in publish_calls:
+            self.assertNotIn("$tgz", line, "the tarball path is the route that failed")
+        self.assertIn('( cd "$stage" && npm publish --registry "$registry"', driver)
+        proven = (REPO_ROOT / "scripts" / "publish_template.sh").read_text(encoding="utf-8")
+        self.assertIn('npm publish "$abs_dir"', proven, "the proven form changed; re-check the driver against it")
+
+    def test_the_publish_carries_auth_twice_and_can_explain_a_failure(self) -> None:
+        driver = read(DRIVER)
+        # userconfig and the publish directory's own .npmrc: npm always reads the latter.
+        self.assertIn('NPM_CONFIG_USERCONFIG="$stage/.npmrc" setup_auth', driver)
+        self.assertIn(': > "$stage/.npmrc"', driver)
+        # When it fails, the log has to say which side of the ambiguity it is: npm's own "need
+        # auth" means either "credential refused" or "npm never read the config".
+        self.assertIn("/-/whoami", driver)
+        self.assertIn("npm $(npm --version)", driver)
+        self.assertIn("userconfig ${NPM_CONFIG_USERCONFIG", driver)
 
     def test_the_driver_reads_its_pins_from_the_tree(self) -> None:
         text = read(DRIVER)

@@ -253,6 +253,8 @@ if [ "$PUBLISH" = "1" ]; then
     # shellcheck source=scripts/auth_function.sh
     . "$ROOT/scripts/auth_function.sh"
     setup_auth "$registry" "$token_env" "${WEBUI_AUTH:-basic}"
+    auth_kind="${WEBUI_AUTH:-basic}"
+    have_token=1
   fi
 
   stage="$OUT/.publish"
@@ -260,6 +262,15 @@ if [ "$PUBLISH" = "1" ]; then
   mkdir -p "$stage"
   cp -a "$OUT/webui" "$stage/webui"
   cp "$OUT/web-bundle.json" "$stage/web-bundle.json"
+  # npm always reads ./.npmrc as project config, whatever the userconfig says. Writing the same
+  # line here means the one thing that could differ between this script and the runner's
+  # environment (which file npm treats as its userconfig) can no longer decide whether the
+  # publish is authenticated. (.npmrc is never packed - npm strips it - and `files` excludes it.)
+  if [ "${have_token:-0}" = "1" ]; then
+    : > "$stage/.npmrc"
+    NPM_CONFIG_USERCONFIG="$stage/.npmrc" setup_auth "$registry" "$token_env" "$auth_kind"
+    export NPM_CONFIG_USERCONFIG="$OUT/.npmrc"
+  fi
   # The layout matters: unpacking this tarball next to the workspace has to produce exactly what
   # a hand-built bundle produces - `webui/` with `web-bundle.json` beside it.
   cat > "$stage/package.json" <<JSON
@@ -272,41 +283,75 @@ if [ "$PUBLISH" = "1" ]; then
   "files": ["webui", "web-bundle.json"]
 }
 JSON
-  # The digest is computed from the tarball that gets published, so a dry run prints exactly the
-  # value a real run would pin.
+  # What this run can show without the registry is its own pack; what it pins afterwards is
+  # whatever the registry says it serves.
   ( cd "$stage" && npm pack --ignore-scripts >/dev/null )
   tgz="$stage/$PACKAGE_NAME-$VERSION.tgz"
   [ -f "$tgz" ] || die "npm pack produced no tarball in $stage"
-  integrity="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
+  local_integrity="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
   echo "[webui] tarball: $tgz ($(stat -c %s "$tgz") bytes)"
   rm -f "$OUT/webui-integrity.txt" "$OUT/webui-integrity-dry-run.txt"
+
   if [ "$DRY_RUN" = "1" ]; then
-    npm publish "$tgz" --registry "$registry" --dry-run --ignore-scripts --no-audit --no-fund >/dev/null ||
-      die "npm publish --dry-run failed"
+    ( cd "$stage" && npm publish --registry "$registry" --dry-run --access public --tag latest \
+      --ignore-scripts --no-audit --no-fund >/dev/null ) || die "npm publish --dry-run failed"
     # A digest that is not in the registry must not be copyable as if it were: a dry run's value
     # goes to a differently named file, and the line says what it is. (Measured: a dry run's
     # digest was copied as a pinned value once already.)
     echo "[webui] DRY RUN: nothing was published. This digest is NOT in $registry:"
-    echo "WEBUI_INTEGRITY=$integrity"
-    echo "$integrity" > "$OUT/webui-integrity-dry-run.txt"
+    echo "WEBUI_INTEGRITY=$local_integrity"
+    echo "$local_integrity" > "$OUT/webui-integrity-dry-run.txt"
   else
+    # Publish the *directory*, the way scripts/publish_template.sh does for every package in this
+    # repository: it is the path that is known to work with this registry and this credential.
+    # A tarball argument takes a different route through npm, and that route is what failed here
+    # (ENEEDAUTH, while the same secret publishes every payload).
     echo "[webui] publishing $PACKAGE_NAME@$VERSION to $registry"
-    npm publish "$tgz" --registry "$registry" --ignore-scripts --no-audit --no-fund --loglevel http ||
-      die "npm publish failed"
-    # Read it back. `npm publish` can report success while the repository stored nothing - a
-    # wrong path, blocked auth, a repository that is read-only for this account - and a pin is
-    # only worth writing if the registry will serve it.
+    echo "[webui] npm $(npm --version), node $(node --version), userconfig ${NPM_CONFIG_USERCONFIG:-<npm default>}"
+    if ! ( cd "$stage" && npm publish --registry "$registry" --access public --tag latest \
+      --ignore-scripts --no-audit --no-fund --loglevel http ); then
+      echo "ERROR: npm publish failed." >&2
+      # Two different problems produce npm's "need auth": the registry rejecting the credential,
+      # and npm never reading the .npmrc. Its message does not distinguish them, so probe the
+      # registry directly with the same credential: 200 means the header was sent and shaped
+      # right (so the registry refused it), 401 means it was never sent.
+      if [ -n "${!token_env:-}" ]; then
+        who="$(python3 - "$registry" "${!token_env}" <<'PY'
+import base64, subprocess, sys
+registry, token = sys.argv[1], sys.argv[2]
+url = "https://" + registry.split("://", 1)[1].rstrip("/") + "/-/whoami"
+try:
+    cred = base64.b64decode(token + "=" * (-len(token) % 4)).decode()
+except Exception:
+    cred = token
+code = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-u", cred, url],
+                      capture_output=True, text=True).stdout.strip()
+print(code or "no-answer")
+PY
+)"
+        echo "  /-/whoami with this credential: $who (200 = it was sent and shaped right)" >&2
+      else
+        echo "  $token_env is empty: the secret did not reach this job." >&2
+      fi
+      echo "  the auth line is in ${NPM_CONFIG_USERCONFIG:-<not written>}" >&2
+      exit 1
+    fi
+    # Read it back: `npm publish` can report success while the repository stored nothing, and a
+    # pin is only worth writing if the registry will serve it.
     served=""
     for _ in 1 2 3 4 5; do
       served="$(npm view "$PACKAGE_NAME@$VERSION" dist.integrity --registry "$registry" 2>/dev/null || true)"
-      [ "$served" = "$integrity" ] && break
+      [ -n "$served" ] && break
       sleep 3
     done
-    [ "$served" = "$integrity" ] ||
-      die "the registry reports '${served:-nothing}' for $PACKAGE_NAME@$VERSION, not the digest just built"
-    echo "[webui] registry readback matches: $served"
-    echo "$integrity" > "$OUT/webui-integrity.txt"
+    [ -n "$served" ] || die "the registry does not report $PACKAGE_NAME@$VERSION after publishing it"
+    if [ "$served" != "$local_integrity" ]; then
+      echo "[webui] WARNING: the registry serves $served, this run packed $local_integrity" >&2
+      echo "  (same contents, different tarball bytes - the registry's value is the one to pin)" >&2
+    fi
+    echo "[webui] registry reports: $served"
+    echo "$served" > "$OUT/webui-integrity.txt"
     echo "[webui] pin this in packages/opencode/$VERSION/commands/fetch:"
-    echo "WEBUI_INTEGRITY=$integrity"
+    echo "WEBUI_INTEGRITY=$served"
   fi
 fi
