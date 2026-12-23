@@ -100,3 +100,22 @@ npm error code ENEEDAUTH …                       ← npm publish
 证词，而是"我下到的东西就是它"。
 
 门禁：729 单测 OK、actionlint 干净。
+
+## 8. 我自己造成的一次回归（同一晚，已修）
+
+删交接步骤时用的正则是"注释块 + `- name: <步骤>`"，其中 `Require the web UI bundle` 那段前面挂着
+"本作业只构建一个 ABI、不交付"的整段说明，而 `(?:      #.*\n)*` 把那段说明连同**它后面的两个步骤**
+一起吃掉了：`Run composite action` 和 `Upload build artifact` 也消失了。
+
+后果的形状值得记住：**作业仍然报成功**。剩下的步骤（渲染 action、打 tree）都跑通了，而真正干活的步骤
+根本不存在；唯一的症状是最后 `Pack build tree` 报 `tar: src: Cannot open: No such file or directory`
+——一个看起来像"打包脚本有问题"的错误，实际是"什么都没构建"。
+
+修法：从上一版按字节恢复这两个步骤与那段说明，并确认整份文件除三段交接步骤（46 行）外与上一版逐字一致。
+
+**测试为什么没拦住**：我加的测试只断言"消失的东西消失了"，看不见"多余消失的东西"。补了一条反向的：
+`test_removing_the_hand_off_did_not_remove_the_work` 命名**必须留下**的四个步骤及其顺序（渲染 →
+跑 action → 传工件 → 打 tree → 传 tree），并检查 `Pack build tree` 打包的正是 action 产出的 `src/`。
+把 action 步骤临时删掉验证过：这条测试会红。
+
+门禁：728 单测 OK、actionlint 干净。

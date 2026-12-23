@@ -93,6 +93,34 @@ class WebUiWiringTests(unittest.TestCase):
         runs = "\n".join(str(step.get("run", "")) for step in build["steps"])
         self.assertNotIn("--install-tools", runs, "the bundle is no longer built in this workflow")
 
+    def test_removing_the_hand_off_did_not_remove_the_work(self) -> None:
+        """A removal test that only asserts what disappeared cannot see collateral damage.
+
+        Measured: the edit that dropped the three hand-off steps also swallowed "Run composite
+        action" and "Upload build artifact". Every remaining step succeeded, so the job reported
+        success after building nothing, and the only symptom was the pack step failing on a
+        missing src/. So this one names what has to stay, and in which order relative to the
+        `src/` the pack step tars.
+        """
+        build = yaml.safe_load(read(WORKFLOW))["jobs"]["build"]
+        names = [step.get("name") or step.get("uses") for step in build["steps"]]
+        order = ["Render composite action", "Run composite action", "Upload build artifact",
+                 "Pack build tree", "Upload build tree"]
+        positions = []
+        for name in order:
+            self.assertIn(name, names, f"{name} vanished: the job would pass while doing nothing")
+            positions.append(names.index(name))
+        self.assertEqual(positions, sorted(positions), f"order changed: {positions}")
+        # The pack step tars src/, which only exists because the action ran fetch into it.
+        pack = next(step for step in build["steps"] if step.get("name") == "Pack build tree")
+        self.assertIn("-C src", pack["run"])
+        # Both jobs still hand their recipe to the same rendered action.
+        action_steps = [
+            step for job in yaml.safe_load(read(WORKFLOW))["jobs"].values()
+            for step in (job.get("steps") or []) if step.get("uses") == "./.rendered/action"
+        ]
+        self.assertGreaterEqual(len(action_steps), 2, "the build and publish jobs both run the action")
+
     def test_the_pin_is_a_digest_of_the_package_the_registry_serves(self) -> None:
         fetch = read(FETCH)
         pin = re.search(r'^WEBUI_INTEGRITY="([^"]*)"', fetch, re.M).group(1)
