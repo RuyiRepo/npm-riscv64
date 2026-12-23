@@ -62,12 +62,66 @@ class WebUiWiringTests(unittest.TestCase):
             self.assertIn("scripts/webui_bundle.py", text)
             self.assertIn('--expect-version "$VERSION"', text, f"{path.name} does not check the version")
 
-    def test_the_skip_switch_is_one_value_in_two_files_and_off_until_ci_proves_it(self) -> None:
+    def test_the_skip_switch_is_one_value_in_two_files_and_on(self) -> None:
         # 0 = a headless payload is acceptable and says so; 1 = no bundle, no build. Both files
         # read it, so letting them drift would either fail a build that should pass or, worse,
         # publish a payload whose only UI is a 404 without anyone deciding that.
+        #
+        # It was 0 for exactly one pipeline run, and that run published a headless payload: the
+        # artifact had been downloaded into src/, which fetch deletes. Measured lesson - the
+        # switch is 1, so the next such mistake fails the build instead of shipping a 404.
         self.assertEqual(required_switch(read(FETCH)), required_switch(read(BUILD)))
-        self.assertEqual(required_switch(read(BUILD)), "0", "flip both constants together, after the CI job is green")
+        self.assertEqual(required_switch(read(BUILD)), "1", "a headless payload must fail the build, not pass quietly")
+
+    def test_the_build_job_is_ordered_after_the_bundle_job(self) -> None:
+        """`needs` is per job, so this serialises every recipe behind a 20-minute job.
+
+        The alternative is worse: unbounded parallelism lets the opencode leg race the bundle
+        job, and since WEBUI_REQUIRED=1 fails the build without it, that race is lost every
+        time. The cost is wall clock; the fix that removes it is publishing the bundle as its
+        own package (then the job has nothing to do).
+        """
+        workflow = yaml.safe_load(read(WORKFLOW))
+        build = workflow["jobs"]["build"]
+        self.assertIn("webui", build["needs"], "the build job has to wait for the bundle job")
+        self.assertIn("detect", build["needs"])
+        # A failed bundle job must not silently skip the other recipes, and must not be hidden
+        # behind "no artifact found" either.
+        self.assertIn("always()", build["if"])
+        self.assertIn("needs.webui.result", build["if"])
+        names = [step.get("name") for step in build["steps"]]
+        guard = names.index("Require the web UI bundle")
+        download = names.index("Provide the web UI bundle")
+        self.assertLess(guard, download, "the message has to win over download-artifact's")
+        guard_run = build["steps"][guard]["run"]
+        self.assertIn("needs.webui.result", build["steps"][guard]["if"])
+        self.assertIn("Fix the webui job", guard_run)
+
+    def test_a_cache_hit_does_not_need_the_artifact(self) -> None:
+        # A restored tree already contains out/work/webui and fetch does not run again, so
+        # demanding the artifact there would fail a leg that has everything it needs.
+        build = yaml.safe_load(read(WORKFLOW))["jobs"]["build"]
+        for name in ("Provide the web UI bundle", "Check the web UI bundle arrived", "Require the web UI bundle"):
+            step = next(s for s in build["steps"] if s.get("name") == name)
+            self.assertIn("steps.reuse.outputs.hit != 'true'", step["if"], f"{name} ignores the cache hit")
+
+    def test_the_artifact_lands_where_fetch_reads_it(self) -> None:
+        """The workspace root, not src/: fetch deletes src/ and mounts the rest at /w.
+
+        Measured failure: `path: src` on the download step put the bundle where fetch's clone
+        wipe removed it, the build went headless by design (WEBUI_REQUIRED was 0), and the
+        published payload answered / with 404 while every job was green.
+        """
+        job = yaml.safe_load(read(WORKFLOW))["jobs"]["build"]
+        steps = {step.get("name"): step for step in job["steps"]}
+        drop = steps["Provide the web UI bundle"]
+        self.assertEqual(drop["with"]["path"], ".", "the artifact has to land at the workspace root")
+        self.assertNotIn("src", drop["with"]["path"])
+        # And there is a step that says so before the compile, naming the artifact.
+        check = steps["Check the web UI bundle arrived"]["run"]
+        for path in ("webui/index.html", "webui/app_bg.wasm", "web-bundle.json"):
+            self.assertIn(path, check)
+        self.assertIn("--expect-version", check)
 
     def test_a_missing_bundle_is_said_out_loud(self) -> None:
         self.assertIn("this payload will answer / with 404", read(FETCH))
@@ -94,7 +148,7 @@ class WebUiWiringTests(unittest.TestCase):
         run = names.index("Run composite action")
         self.assertLess(drop, run, "the bundle has to be in the workspace before fetch runs")
         step = steps[drop]
-        self.assertEqual(step["with"]["path"], "src", "src is what the action mounts as /w")
+        self.assertEqual(step["with"]["path"], ".", "the workspace is what the action mounts as /w")
         self.assertIn("opencode", step["if"], "only the opencode recipe embeds it")
 
     def test_staged_but_not_embedded_is_a_failure(self) -> None:

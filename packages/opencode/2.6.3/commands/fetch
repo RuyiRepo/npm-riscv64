@@ -58,15 +58,18 @@ VERSION="${RECIPE_VERSION:-2.6.3}"
 # The web UI bundle is one of these - but note that its digest is pinned by the *package*
 # this repository publishes from scripts/build_webui.sh, and that fetch additionally checks
 # a per-asset manifest inside it (scripts/webui_bundle.py). Until that package exists the pin
-# stays empty and fetch insists on OPENCODE_WEBUI_DIR instead of quietly proceeding headless.
+# stays empty and fetch insists on a bundle being handed over instead of building headless.
 WEBUI_PACKAGE="opencode-web-archive"
 WEBUI_VERSION="$VERSION"
 WEBUI_INTEGRITY=""
 # 0 = a payload without the page is acceptable and says so out loud; 1 = no bundle, no build.
-# It is 0 until the x64 job that produces the bundle has run green once (plan §12.5 S6b):
-# flipping it earlier would turn the pipeline red on a mechanism nobody has seen work yet.
-# Flipping it is this one line, and the flip is the S6b exit criterion.
-WEBUI_REQUIRED=0
+#
+# It is 1. The x64 job has run, and the reason is measured: while this was 0, a pipeline whose
+# every job was green published a payload that answered / with 404 - the artifact had been
+# downloaded into src/, which fetch's own `rm -rf "$SRC_DIR"` deletes, and no step said so. A
+# headless payload is not a smaller payload, it is a broken one: `opencode serve` is advertised
+# as serving the web UI.
+WEBUI_REQUIRED=1
 BUN_VERSION=1.4.5
 BUN_PACKAGE="@oven/bun-linux-riscv64"
 WRAPPER_INTEGRITY="sha512-HPPAYFtAWeoNgLDwrOwIJmfaIJz+cJ+tfbUU2Fq2Cr927E2I2nkPkIAfkMjU+zdUxK2AvGJz6P7FU5wkTAoNAg=="

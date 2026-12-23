@@ -50,7 +50,10 @@ with it listed.
 
 The browser app is the one input that is not built here (plan §12): it is a wasm32 crate
 driven by a pwsh script, so `scripts/build_webui.sh` builds it on an x64 host in 30-35 minutes
-and `.github/workflows/build.yml` runs that in its own `webui` job. The bundle is architecture
+and `.github/workflows/build.yml` runs that in its own `webui` job. Because the payload embeds
+that artifact and `WEBUI_REQUIRED=1` fails the build without it, **the `build` job waits for
+`webui`** (`needs` is per job, so every recipe waits): expect +20-35 minutes of wall clock on a
+run that changes opencode. Publishing the bundle as its own package removes the wait. The bundle is architecture
 independent and travels as `/w/webui` + `web-bundle.json`; embedding it costs **+16 MB** in the
 published payload tarball (98 → 114 MB). `WEBUI_REQUIRED` in `commands/{fetch,build}` decides
 whether a build without one fails or merely says so; it is `0` until that job has run green.
