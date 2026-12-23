@@ -110,31 +110,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The toolchain the bundle build needs, version-pinned where the tree pins it:
-      # rust-toolchain.toml gives the channel, packages/desktop/Cargo.lock gives
-      # wasm-bindgen, and scripts/build_webui.sh reads both rather than repeating them.
-      # pwsh and node are preinstalled on the hosted images; a self-hosted x64 runner has
-      # to provide them (the script fails with an explicit message if not).
-      - name: Install the wasm toolchain
-        run: |
-          set -euo pipefail
-          if ! command -v cargo >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-              sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          fi
-          source "$HOME/.cargo/env" 2>/dev/null || true
-          # The channel is per-workspace (packages/desktop/rust-toolchain.toml); installing
-          # wasm32 for it here means the script does not have to do toolchain management.
-          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' packages/desktop/rust-toolchain.toml | head -1)
-          rustup toolchain install "${channel:-stable}" --profile minimal
-          rustup target add wasm32-unknown-unknown --toolchain "${channel:-stable}"
-          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' packages/desktop/Cargo.lock | head -1)
-          cargo install wasm-bindgen-cli --version "$version" --locked
-          echo "wasm-bindgen $version, rust ${channel:-stable}, node $(node --version), pwsh $(pwsh --version)"
-
+      # The toolchain is the driver's business, not this file's: the pins it needs
+      # (rust-toolchain.toml's channel, Cargo.lock's wasm-bindgen) live in the opencode source
+      # tree, which this repository does not contain - it is cloned by the driver, so only the
+      # driver can read them. `--install-tools` installs what is missing there and fails with
+      # an instruction for anything it will not install (pwsh, node).
       - name: Build the bundle
-        run: bash scripts/build_webui.sh --out "$RUNNER_TEMP/webui"
+        run: bash scripts/build_webui.sh --out "$RUNNER_TEMP/webui" --install-tools
 
       - name: Upload the bundle
         uses: actions/upload-artifact@v4

@@ -848,6 +848,12 @@ recipe, and it should read its pins from the tree rather than repeat them: the R
 comes from `rust-toolchain.toml`, `wasm-bindgen`'s version from `Cargo.lock` - the same pair
 the upstream build script itself rejects a mismatch on.
 
+"From the tree" means from the **upstream source tree, which is not in this repository**. The
+consequence is worth stating because it cost a CI round: a workflow step cannot read those
+pins - they do not exist until the clone - so the pins *and the toolchain installation that
+depends on them* have to live inside the driver, behind a flag (`--install-tools`). A step in
+YAML that hard-codes an upstream path is a step that will fail on its first run.
+
 When the artifact may legitimately be absent, that is a **switch in the recipe** with a
 comment saying when it flips, plus a log line that states what the product cannot do without
 it. "No artifact, no page, and nobody said so" is the state this pattern exists to prevent.

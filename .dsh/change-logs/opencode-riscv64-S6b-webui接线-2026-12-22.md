@@ -91,6 +91,31 @@ bundle 从 x64 作业到 riscv64 payload，走的是**约定目录**而不是变
   GET / -> 200 (web UI embedded)
 ```
 
+## 6.1 第一次 CI 就失败的地方（已修）
+
+第一次推上去，`webui` 作业的 "Install the wasm toolchain" 死在
+`sed: can't read packages/desktop/rust-toolchain.toml`。
+
+根因不是 sed 写错，是**把上游的目录结构当成了本仓库的**：`packages/desktop/ram...` 只在
+clone 下来的 opencode 源码里存在，本仓库的 `packages/` 下是 `opencode/2.6.3/` 这类配方目录。
+我因为在本地一直是在 clone 出来的树里跑，就先入为主了。
+
+修法是把安装交给驱动本身：
+
+* 作业步骤只剩一句 `bash scripts/build_webui.sh --out … --install-tools`；
+* 驱动先 clone、**再**从 clone 出来的树读 pin（`rust-toolchain.toml` 的 channel、
+  `Cargo.lock` 的 wasm-bindgen 版本），然后才安装——版本读到之前不可能安装对；
+* `wasm32` 目标必须 `--toolchain "$rust_channel"`，否则加在默认 toolchain 上，被 pin 的那个
+  编 core 时会报 "can't find crate for `core`"；
+* `wasm-bindgen-cli` 装进 `$OUT/.toolchain/`，不污染 runner 的 cargo 根目录；
+* pwsh、node 只检查并给出安装提示，不在这里 apt-get——托管镜像自带，自托管 runner 应该由
+  runner 自己负责。
+
+本机按 CI 的形状复验过（无 `wasm-bindgen` 在 PATH、`--install-tools`）：安装 rust 1.99.1 +
+wasm32、装 wasm-bindgen-cli 0.2.129 到 `$OUT/.toolchain/wasm-bindgen`（`wasm-bindgen 0.2.129`
+自报版本）、下载 zig 0.17.0，然后进入构建。`tests/test_webui_wiring.py` 新增两条：workflow 的
+`run:` 里不许出现 `packages/desktop`，且 `--install-tools` 必须在驱动里真被处理。
+
 ## 7. 状态的收尾
 
 S6c（探针收紧）已随同批完成：

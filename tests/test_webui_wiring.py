@@ -114,6 +114,33 @@ class WebUiWiringTests(unittest.TestCase):
         self.assertIn("for asset in boot.js app.js app_bg.wasm", verify_step)
         self.assertIn("physical_check \"web_ui_${asset//./_}\" fail", verify_step)
 
+    def test_the_workflow_never_reads_upstreams_tree(self) -> None:
+        """This repository does not contain packages/desktop; only the clone does.
+
+        Measured failure: the first version of the webui job had a "Install the wasm
+        toolchain" step that read packages/desktop/rust-toolchain.toml from the checkout, and
+        CI died with "sed: can't read packages/desktop/rust-toolchain.toml". The pins belong in
+        the driver, which reads them *after* cloning - `--install-tools` is how the workflow
+        asks for them to be installed.
+        """
+        job = yaml.safe_load(read(WORKFLOW))["jobs"]["webui"]
+        runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        self.assertNotIn("packages/desktop", runs, "the workflow reads a path that is not in this repository")
+        self.assertIn("--install-tools", runs, "the workflow has to ask for the toolchain install")
+        # And the install has to be the driver's, not a second copy in YAML.
+        self.assertIn("--install-tools", read(DRIVER))
+
+    def test_the_driver_installs_only_what_it_can_pin(self) -> None:
+        text = read(DRIVER)
+        # The channel and the wasm-bindgen version come from the clone; the target has to be
+        # added to *that* toolchain, or cargo builds the pinned one without a std.
+        self.assertIn('rustup toolchain install "$rust_channel"', text)
+        self.assertIn('rustup target add wasm32-unknown-unknown --toolchain "$rust_channel"', text)
+        self.assertIn('cargo install wasm-bindgen-cli --locked --root "$OUT/.toolchain/wasm-bindgen"', text)
+        # pwsh and node are not installed here, they are named in a message.
+        self.assertNotIn("apt-get", text)
+        self.assertIn("no pwsh;", text)
+
     def test_the_driver_reads_its_pins_from_the_tree(self) -> None:
         text = read(DRIVER)
         # A second copy of a version is a version that will disagree with Cargo.lock one day.

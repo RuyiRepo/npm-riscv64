@@ -21,7 +21,14 @@
 # Usage:
 #   scripts/build_webui.sh --out dist/                       # version and tag from .stat
 #   scripts/build_webui.sh --out dist/ --source-dir /src/opencode --skip-clone
+#   scripts/build_webui.sh --out dist/ --install-tools       # CI: install what is missing
 #   scripts/build_webui.sh --out dist/ --publish             # also publish the W4 package
+#
+# Without --install-tools the script only *checks* the toolchain and fails with the command to
+# run. With it, the pins come from the cloned source tree (rust-toolchain.toml, Cargo.lock) -
+# which is why the install happens here and not in the workflow: this repository does not
+# contain packages/desktop, so a workflow step that reads it is reading a path that only exists
+# after the clone. (Measured: the first CI attempt did exactly that and died in `sed`.)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,6 +37,7 @@ VERSION=""
 SOURCE_DIR=""
 SKIP_CLONE=0
 PUBLISH=0
+INSTALL_TOOLS=0
 ZIG_BIN="${ZIG:-}"
 PACKAGE_NAME="opencode-web-archive"
 
@@ -42,6 +50,7 @@ while [ $# -gt 0 ]; do
     --source-dir) SOURCE_DIR="${2:?--source-dir needs a directory}"; shift 2 ;;
     --zig) ZIG_BIN="${2:?--zig needs a path}"; shift 2 ;;
     --skip-clone) SKIP_CLONE=1; shift ;;
+    --install-tools) INSTALL_TOOLS=1; shift ;;
     --publish) PUBLISH=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -80,21 +89,51 @@ DESKTOP="$SOURCE_DIR/packages/desktop"
 COMMIT="$(git -C "$SOURCE_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
 
 # ---------------------------------------------------------------- toolchain, pinned
-# wasm-bindgen is the one that bites: web.ps1 compares `wasm-bindgen --version` with Cargo.lock
-# itself and refuses to build on a mismatch, so the check here only has to produce a better
-# message. The version is read from the tree, never written down twice.
-command -v cargo >/dev/null || die "no cargo; install rustup (the tree pins its channel in rust-toolchain.toml)"
-command -v node >/dev/null || die "no node; web.ps1 runs its build steps with Node 18+ or Bun"
-node_major="$(node --version | sed 's/^v\([0-9]*\).*/\1/')"
-[ "$node_major" -ge 18 ] || die "node $(node --version) is too old; web.ps1 needs 18 or newer"
-command -v pwsh >/dev/null || die "no pwsh; packages/desktop/scripts/web.ps1 is a PowerShell script"
-command -v wasm-bindgen >/dev/null || die "no wasm-bindgen on PATH; cargo install wasm-bindgen-cli --version <Cargo.lock> --locked"
+# Every pin below is read from the *cloned* tree - this repository has no packages/desktop, so
+# only after the clone do these files exist. That is also why the install lives here and not in
+# the workflow.
+rust_channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$DESKTOP/rust-toolchain.toml" 2>/dev/null | head -1)"
 # The version sits on the line after the name; `n` advances to it (the same shape as
 # web.ps1's Select-String -Context, which is what rejects a mismatch upstream-side).
 want_bindgen="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' "$DESKTOP/Cargo.lock" | head -1)"
+[ -n "$want_bindgen" ] || die "$DESKTOP/Cargo.lock names no wasm-bindgen version"
+
+if [ "$INSTALL_TOOLS" = "1" ] && ! command -v cargo >/dev/null; then
+  echo "[webui] installing rustup (no cargo on PATH)"
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+    sh -s -- -y --profile minimal --default-toolchain none || die "rustup install failed"
+  export PATH="$HOME/.cargo/bin:$PATH"
+  if [ -n "${GITHUB_PATH:-}" ]; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
+fi
+command -v cargo >/dev/null || die "no cargo; install rustup or pass --install-tools"
+command -v node >/dev/null || die "no node; web.ps1 runs its build steps with Node 18+ or Bun"
+node_major="$(node --version | sed 's/^v\([0-9]*\).*/\1/')"
+[ "$node_major" -ge 18 ] || die "node $(node --version) is too old; web.ps1 needs 18 or newer"
+command -v pwsh >/dev/null || die "no pwsh; the bundle is assembled by a PowerShell script (packages/desktop/scripts/web.ps1)"
+
+if [ "$INSTALL_TOOLS" = "1" ]; then
+  # The workspace pins its channel, so the wasm32 target has to be added to *that* toolchain -
+  # `rustup target add` without --toolchain would land on the default one and cargo would then
+  # report "can't find crate for `core`" for the pinned one.
+  if [ -n "$rust_channel" ]; then
+    echo "[webui] installing rust $rust_channel + wasm32-unknown-unknown"
+    rustup toolchain install "$rust_channel" --profile minimal || die "rustup toolchain install $rust_channel failed"
+    rustup target add wasm32-unknown-unknown --toolchain "$rust_channel" || die "wasm32 target install failed"
+  else
+    rustup target add wasm32-unknown-unknown || die "wasm32 target install failed"
+  fi
+  if ! command -v wasm-bindgen >/dev/null; then
+    # Installed into $OUT, not the user's cargo root: nothing this script needs should outlive
+    # the run, and CI may be reusing a runner.
+    echo "[webui] installing wasm-bindgen-cli $want_bindgen (a few minutes)"
+    cargo install wasm-bindgen-cli --locked --root "$OUT/.toolchain/wasm-bindgen" \
+      --version "$want_bindgen" || die "cargo install wasm-bindgen-cli failed"
+    export PATH="$OUT/.toolchain/wasm-bindgen/bin:$PATH"
+  fi
+fi
+command -v wasm-bindgen >/dev/null || die "no wasm-bindgen on PATH; cargo install wasm-bindgen-cli --version $want_bindgen --locked, or pass --install-tools"
 have_bindgen="$(wasm-bindgen --version | awk '{print $2}')"
 [ "$want_bindgen" = "$have_bindgen" ] || die "wasm-bindgen $have_bindgen, but $DESKTOP/Cargo.lock pins $want_bindgen"
-rust_channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$DESKTOP/rust-toolchain.toml" 2>/dev/null | head -1)"
 
 # Zig: the bundle embeds a terminal emulator (`crates/terminal`) that Ghostty builds through
 # `zig build`. 0.17.x is what that build script accepts, and it resolves ZIG -> PATH -> its own
