@@ -243,6 +243,35 @@ class WebUiWiringTests(unittest.TestCase):
         self.assertLess(check_at, text.index("--expect-version"))
         self.assertIn("--expect-version \"$VERSION\"", text)
 
+    def test_a_dry_run_cannot_be_mistaken_for_a_publish(self) -> None:
+        """Measured: a dry run's digest was copied into a "pin this" message once already.
+
+        The number looked identical to a real one, so the tooling now differs in three places:
+        the file name, the sentence, and (for real publishes) a readback that proves the
+        registry serves the digest before anyone is told to pin it.
+        """
+        text = read(DRIVER)
+        self.assertIn("webui-integrity-dry-run.txt", text)
+        self.assertIn('webui-integrity.txt"', text)
+        self.assertIn("DRY RUN: nothing was published", text)
+        # The readback: publish is not done until the registry reports the same digest.
+        self.assertIn('npm view "$PACKAGE_NAME@$VERSION" dist.integrity', text)
+        self.assertIn("registry readback matches", text)
+        # And the "pin this" line lives inside the published branch only.
+        published = text[text.index('echo "$integrity" > "$OUT/webui-integrity.txt"'):]
+        self.assertIn("pin this in packages/opencode", published)
+        dry = text[text.index('echo "$integrity" > "$OUT/webui-integrity-dry-run.txt"'):text.index('echo "$integrity" > "$OUT/webui-integrity.txt"')]
+        self.assertNotIn("pin this in packages/opencode", dry)
+
+    def test_the_workflow_summary_states_the_status(self) -> None:
+        job = yaml.safe_load(read(WORKFLOW_PUBLISH))["jobs"]["publish"]
+        summary = next(step for step in job["steps"] if step.get("name") == "Record the digest")["run"]
+        self.assertIn("**Published.**", summary)
+        self.assertIn("DRY RUN - nothing was published", summary)
+        self.assertIn("do not pin it", summary)
+        upload = next(step for step in job["steps"] if step.get("name", "").startswith("Upload"))
+        self.assertIn("dry-run", upload["with"]["name"], "the artifact name has to say which one it is")
+
     def test_the_driver_reads_its_pins_from_the_tree(self) -> None:
         text = read(DRIVER)
         # A second copy of a version is a version that will disagree with Cargo.lock one day.

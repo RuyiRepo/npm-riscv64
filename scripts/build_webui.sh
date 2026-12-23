@@ -279,16 +279,34 @@ JSON
   [ -f "$tgz" ] || die "npm pack produced no tarball in $stage"
   integrity="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
   echo "[webui] tarball: $tgz ($(stat -c %s "$tgz") bytes)"
+  rm -f "$OUT/webui-integrity.txt" "$OUT/webui-integrity-dry-run.txt"
   if [ "$DRY_RUN" = "1" ]; then
-    echo "[webui] dry run: not publishing to $registry"
     npm publish "$tgz" --registry "$registry" --dry-run --ignore-scripts --no-audit --no-fund >/dev/null ||
       die "npm publish --dry-run failed"
+    # A digest that is not in the registry must not be copyable as if it were: a dry run's value
+    # goes to a differently named file, and the line says what it is. (Measured: a dry run's
+    # digest was copied as a pinned value once already.)
+    echo "[webui] DRY RUN: nothing was published. This digest is NOT in $registry:"
+    echo "WEBUI_INTEGRITY=$integrity"
+    echo "$integrity" > "$OUT/webui-integrity-dry-run.txt"
   else
     echo "[webui] publishing $PACKAGE_NAME@$VERSION to $registry"
     npm publish "$tgz" --registry "$registry" --ignore-scripts --no-audit --no-fund --loglevel http ||
       die "npm publish failed"
+    # Read it back. `npm publish` can report success while the repository stored nothing - a
+    # wrong path, blocked auth, a repository that is read-only for this account - and a pin is
+    # only worth writing if the registry will serve it.
+    served=""
+    for _ in 1 2 3 4 5; do
+      served="$(npm view "$PACKAGE_NAME@$VERSION" dist.integrity --registry "$registry" 2>/dev/null || true)"
+      [ "$served" = "$integrity" ] && break
+      sleep 3
+    done
+    [ "$served" = "$integrity" ] ||
+      die "the registry reports '${served:-nothing}' for $PACKAGE_NAME@$VERSION, not the digest just built"
+    echo "[webui] registry readback matches: $served"
+    echo "$integrity" > "$OUT/webui-integrity.txt"
+    echo "[webui] pin this in packages/opencode/$VERSION/commands/fetch:"
+    echo "WEBUI_INTEGRITY=$integrity"
   fi
-  echo "[webui] pin this in packages/opencode/$VERSION/commands/fetch:"
-  echo "WEBUI_INTEGRITY=$integrity"
-  echo "$integrity" > "$OUT/webui-integrity.txt"
 fi
