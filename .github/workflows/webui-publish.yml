@@ -1,0 +1,101 @@
+name: publish the web UI bundle
+
+# One button, one job: build opencode's web UI bundle on an x64 host and publish it as
+# opencode-web-archive, the package packages/opencode/<ver>/commands/fetch prefers over a
+# hand-delivered directory (plan §12, D-W2/W4).
+#
+# Why a separate file instead of another job in build.yml:
+#
+#   * it is not part of a run's contract - a normal pipeline must not spend 30 minutes on it;
+#   * `workflow_dispatch` only. There is no push or pull_request trigger on purpose: publishing
+#     is an act, not a side effect of a merge (the same rule build.yml follows);
+#   * once the digest is pinned in commands/fetch, the `webui` job in build.yml can be deleted
+#     and recipes no longer wait for it. That is the point of this package: an input that
+#     arrives from the registry in seconds instead of from a 30-minute job.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "opencode version to build the bundle for (empty = from the recipe)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Pack and print the digest, publish nothing"
+        type: boolean
+        default: true
+      source_dir:
+        description: "Reuse an opencode source checkout instead of cloning"
+        type: string
+        default: ""
+
+# A later run of the same version replaces the earlier one - the registry accepts that for the
+# same name+version, and the whole point is that the digest changes.
+concurrency:
+  group: webui-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: build and publish the bundle (x64)
+    runs-on: ${{ vars.WEBUI_RUNNER || 'ubuntu-latest' }}
+    # Cold build is 30-35 minutes on 16 cores; a 2-core runner is slower, and the toolchain
+    # install (rustup + wasm-bindgen-cli + zig) is a few more minutes on top.
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      # --install-tools installs rustup/the pinned channel + wasm32 + wasm-bindgen-cli, reading
+      # every version from the opencode source tree it clones. pwsh and node come from the
+      # runner image; the script stops with a message naming whichever is missing.
+      - name: Build, stamp and publish
+        env:
+          # Empty falls through to mirrors.yml's pm publish registry - the same source the
+          # recipes use, so a repository variable can retarget this job without editing it.
+          RUYI_NPM_PUBLISH: ${{ vars.PUBLISH_REGISTRY }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=(--out "$RUNNER_TEMP/webui" --install-tools --publish)
+          if [ -n "${{ inputs.version }}" ]; then args+=(--version "${{ inputs.version }}"); fi
+          if [ -n "${{ inputs.source_dir }}" ]; then
+            args+=(--source-dir "${{ inputs.source_dir }}" --skip-clone)
+          fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then args+=(--dry-run); fi
+          bash scripts/build_webui.sh "${args[@]}"
+
+      # The digest is the thing a human has to carry into commands/fetch, so it goes to the run's
+      # summary as well as the log: one line to copy, no scrolling.
+      - name: Record the digest
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f "$RUNNER_TEMP/webui/webui-integrity.txt" ]; then
+            integrity="$(cat "$RUNNER_TEMP/webui/webui-integrity.txt")"
+          else
+            integrity="(none - the build did not reach the publish stage)"
+          fi
+          {
+            echo "## web UI bundle"
+            echo
+            echo "- bundle: $(python3 scripts/webui_bundle.py describe --dir "$RUNNER_TEMP/webui/webui" 2>/dev/null || echo 'not built')"
+            echo "- pin this in \`packages/opencode/<version>/commands/fetch\`:"
+            echo
+            echo '```'
+            echo "WEBUI_INTEGRITY=$integrity"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the bundle and its manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-webui-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/webui/webui
+            ${{ runner.temp }}/webui/web-bundle.json
+            ${{ runner.temp }}/webui/webui-integrity.txt
+          if-no-files-found: warn
+          retention-days: 30

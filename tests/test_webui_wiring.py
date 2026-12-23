@@ -29,6 +29,7 @@ RECIPE = REPO_ROOT / "packages" / "opencode" / "2.6.3"
 FETCH = RECIPE / "commands" / "fetch"
 BUILD = RECIPE / "commands" / "build"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build.yml"
+WORKFLOW_PUBLISH = REPO_ROOT / ".github" / "workflows" / "webui-publish.yml"
 DRIVER = REPO_ROOT / "scripts" / "build_webui.sh"
 
 
@@ -194,6 +195,53 @@ class WebUiWiringTests(unittest.TestCase):
         # pwsh and node are not installed here, they are named in a message.
         self.assertNotIn("apt-get", text)
         self.assertIn("no pwsh;", text)
+
+    def test_the_publish_workflow_is_manual_and_defaults_to_a_dry_run(self) -> None:
+        """Publishing is an act, not a side effect of a merge.
+
+        build.yml follows the same rule for recipes (a push publishes; a pull request never
+        does). A bundle is an *input* to a build, so its package is published by hand - and the
+        default is a dry run, because the first thing anyone does with a new button is press it.
+        """
+        workflow = yaml.safe_load(read(WORKFLOW_PUBLISH))
+        triggers = workflow.get(True) or workflow.get("on")
+        self.assertEqual(list(triggers.keys()), ["workflow_dispatch"], "a push trigger would publish on merge")
+        self.assertEqual(triggers["workflow_dispatch"]["inputs"]["dry_run"]["default"], True)
+        job = workflow["jobs"]["publish"]
+        env = next(step for step in job["steps"] if step.get("name") == "Build, stamp and publish")["env"]
+        self.assertEqual(env["NODE_AUTH_TOKEN"], "${{ secrets.NPM_PUBLISH_TOKEN }}")
+        # The registry arrives as a variable (empty by default), so the workflow never names a
+        # host: the driver reads mirrors.yml.
+        self.assertEqual(env["RUYI_NPM_PUBLISH"], "${{ vars.PUBLISH_REGISTRY }}")
+
+    def test_no_registry_host_is_written_into_the_tooling(self) -> None:
+        for path in (WORKFLOW_PUBLISH, DRIVER):
+            text = read(path)
+            for host in ("forgestash", "ruyicommunity", "registry.npmjs.org"):
+                self.assertNotIn(host, text, f"{path.name} names {host}; that belongs in mirrors.yml")
+        self.assertIn("mirrors.py", read(DRIVER))
+        # The credential is read from the environment through the shared helper, not re-derived.
+        self.assertIn("scripts/auth_function.sh", read(DRIVER))
+        self.assertIn("setup_auth", read(DRIVER))
+
+    def test_the_driver_can_republish_an_existing_bundle(self) -> None:
+        """--from-dir exists so publishing does not have to rebuild for 30 minutes first.
+
+        It re-checks the version and digests, because "it was verified earlier" is not a property
+        of the directory - and it stamps `source local` unless told otherwise, so a bundle built
+        on a laptop cannot claim to have come from CI.
+        """
+        text = read(DRIVER)
+        self.assertIn("--from-dir", text)
+        self.assertIn("--dry-run", text)
+        self.assertIn('--source) SOURCE="${2:?--source needs ci or local}"', text)
+        # Reuse verifies rather than trusts: the branch marks the source local and then runs
+        # the same version+digest check a fresh build would have run.
+        src_local = text.index('SOURCE="local"')
+        check_at = text.index("check --dir")
+        self.assertGreater(check_at, src_local)
+        self.assertLess(check_at, text.index("--expect-version"))
+        self.assertIn("--expect-version \"$VERSION\"", text)
 
     def test_the_driver_reads_its_pins_from_the_tree(self) -> None:
         text = read(DRIVER)

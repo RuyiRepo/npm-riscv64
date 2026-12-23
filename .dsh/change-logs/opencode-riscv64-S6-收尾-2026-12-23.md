@@ -58,8 +58,28 @@ x64 作业用 `scripts/build_webui.sh` 产出 bundle（18m53s 冷构建，与手
 * `webui` 作业可以退场，`build` 不必再等它（省 20~35 分钟墙钟）；
 * 没有 x64 机器也能构建（bundle 变成和其他配方一样的"从组里取、按摘要校验"的输入）。
 
-不影响"装上有界面"，所以不阻塞收尾。做法：
-`scripts/build_webui.sh --out dist/ --publish`（需要注册表令牌，只能在 CI 里跑）。
+不影响"装上有界面"，所以不阻塞收尾。
+
+做法（已落地，2026-12-23）：
+
+1. Actions 页面选 **publish the web UI bundle** → Run workflow（或
+   `gh workflow run webui-publish.yml`）。默认 `dry_run=true`：先打包、打印摘要、不发布；
+   确认后再跑一次把 `dry_run` 取消勾选。运行结束后 job summary 里有一行可直接复制的
+   `WEBUI_INTEGRITY=sha512-…`；
+2. 把那一行填进 `packages/opencode/<ver>/commands/fetch` 的 `WEBUI_INTEGRITY`，`WEBUI_PACKAGE`
+   已经指向 `opencode-web-archive`；
+3. 删掉 `build.yml` 里的 `webui` 作业与它的三个步骤，`build.needs` 退回 `[detect]`——那 20~35 分钟
+   的等待随之消失，没有 x64 机器也能构建。
+
+为什么"只能在 CI 里"：凭据。`packages/opencode/2.6.3/.stat` 里这个包声明
+`auth: basic` / `token_env: NODE_AUTH_TOKEN`，值来自 `secrets.NPM_PUBLISH_TOKEN`，只在 Actions
+运行的上下文里展开。Actions 里作业只存在于 workflow run 内，没有"在 runner 上裸跑脚本"的入口；
+变化的只是触发方式（UI、`gh workflow run`、cron、`repository_dispatch`），都还是启动一次 action。
+不用 Actions 只有一条路：在能访问 nexus 且你手里有凭据的机器上直接跑驱动——
+网络这端是通的（实测能读 `npm-riscv-local`），但凭据不在代码里。
+
+一个诚实的细节：`--from-dir` 复用已构建的 bundle 时会把 `source` 标成 `local`，除非显式
+`--source ci`。标签是用来描述来源的，不是用来让人省事的。
 
 ## 6. 复跑方式
 
