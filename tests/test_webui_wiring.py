@@ -310,6 +310,26 @@ class WebUiWiringTests(unittest.TestCase):
         # One place knows the nerf-dart rule; the driver asks it rather than repeating it.
         self.assertIn("auth_dart()", read(REPO_ROOT / "scripts" / "auth_function.sh"))
 
+    def test_a_refused_npm_publish_falls_back_to_the_registry_itself(self) -> None:
+        """npm's "need auth" is the same output for two different causes, and it says nothing
+        about the request. curl says what the registry says - "authentication required", "not
+        allowed", "version already exists" - so a failure the fourth time is not a fourth
+        guess. Measured against a probe registry: the fallback PUT carries Basic auth and the
+        readback then pins the digest the registry serves.
+        """
+        driver = read(DRIVER)
+        self.assertIn("publish_with_curl() {", driver)
+        self.assertIn("publish_with_curl \"$registry\" \"$tgz\"", driver)
+        # CouchDB-style document: the tarball travels in _attachments, base64, exactly as
+        # `npm publish` sends it.
+        self.assertIn('"_attachments"', driver)
+        self.assertIn('"dist-tags"', driver)
+        self.assertIn("Authorization: Basic", driver)
+        # The fallback is a fallback: npm publishes first, and a fallback that died silently
+        # would be worse than none.
+        self.assertLess(driver.index("npm publish --registry"), driver.index("publish_with_curl \"$registry\""))
+        self.assertIn("die \"the registry refused the upload", driver)
+
     def test_the_publish_workflow_can_publish_a_bundle_a_run_already_built(self) -> None:
         workflow = read(PUBLISH_WORKFLOW)
         self.assertIn("reuse_run_id", workflow)

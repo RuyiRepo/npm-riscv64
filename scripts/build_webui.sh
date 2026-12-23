@@ -71,6 +71,68 @@ done
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
+# Publishing is the one step in this script that can fail for a reason no log line in it
+# explains: npm's "need auth" is the same output for a rejected credential and for a config it
+# never read, and it prints nothing about the request. curl is not a second implementation for
+# its own sake - it is the version that reports the registry's own words, so a failure says
+# "authentication required" or "not allowed" or "version already exists" instead of a guess.
+# The document below is the one `npm publish` sends (CouchDB style: the tarball rides in
+# _attachments, base64), which is why a local probe registry that decodes it accepts both.
+publish_with_curl() {
+  local registry="$1" tgz="$2" name="$3" version="$4" token="$5"
+  python3 - "$registry" "$tgz" "$name" "$version" "$token" <<'PY'
+import base64, hashlib, json, subprocess, sys, urllib.parse
+
+registry, tgz, name, version, token = sys.argv[1:6]
+registry = registry.rstrip("/")
+with open(tgz, "rb") as fh:
+    blob = fh.read()
+shasum = hashlib.sha1(blob).hexdigest()
+integrity = "sha512-" + base64.b64encode(hashlib.sha512(blob).digest()).decode()
+filename = f"{name}-{version}.tgz"
+doc = {
+    "_id": name,
+    "name": name,
+    "description": "Rune Web bundle embedded by the riscv64 opencode payload (architecture independent)",
+    "dist-tags": {"latest": version},
+    "versions": {
+        version: {
+            "name": name,
+            "version": version,
+            "description": "Rune Web bundle embedded by the riscv64 opencode payload",
+            "dist": {
+                "shasum": shasum,
+                "integrity": integrity,
+                "tarball": f"{registry}/{name}/-/{filename}",
+            },
+        }
+    },
+    "_attachments": {
+        filename: {
+            "content_type": "application/octet-stream",
+            "data": base64.b64encode(blob).decode(),
+            "length": len(blob),
+        }
+    },
+}
+url = f"{registry}/{urllib.parse.quote(name, safe='@')}"
+cmd = ["curl", "-sS", "-X", "PUT", "--max-time", "900", "-w", "\n%{http_code}",
+       "-H", "content-type: application/json", "--data-binary", "@-", url]
+if token:
+    cmd[1:1] = ["-H", f"Authorization: Basic {token}"]
+out = subprocess.run(cmd, input=json.dumps(doc), capture_output=True, text=True)
+body, _, status = out.stdout.rpartition("\n")
+print(f"[webui] curl PUT {url} -> {status or 'no status'}")
+body = body.strip()
+if body:
+    print(f"[webui] the registry said: {body[:600]}")
+if not status.startswith("2"):
+    if out.stderr.strip():
+        print(f"[webui] curl: {out.stderr.strip()[:400]}")
+    sys.exit(1)
+PY
+}
+
 case "$SOURCE" in
   ""|ci|local) ;;
   *) die "--source is ci or local, not $SOURCE" ;;
@@ -340,7 +402,7 @@ JSON
         who="$(python3 - "$registry" "${!token_env}" <<'PY'
 import base64, subprocess, sys
 registry, token = sys.argv[1], sys.argv[2]
-url = "https://" + registry.split("://", 1)[1].rstrip("/") + "/-/whoami"
+url = registry.rstrip("/") + "/-/whoami"
 try:
     cred = base64.b64decode(token + "=" * (-len(token) % 4)).decode()
 except Exception:
@@ -355,7 +417,9 @@ PY
         echo "  $token_env is empty: the secret did not reach this job." >&2
       fi
       echo "  the auth line is in ${NPM_CONFIG_USERCONFIG:-<not written>}" >&2
-      exit 1
+      echo "[webui] uploading the same tarball with curl to hear the registry itself:" >&2
+      publish_with_curl "$registry" "$tgz" "$PACKAGE_NAME" "$VERSION" "${!token_env:-}" ||
+        die "the registry refused the upload (its answer is above)"
     fi
     # Read it back: `npm publish` can report success while the repository stored nothing, and a
     # pin is only worth writing if the registry will serve it.
