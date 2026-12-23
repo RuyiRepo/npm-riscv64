@@ -73,6 +73,38 @@ class WebUiWiringTests(unittest.TestCase):
         self.assertEqual(required_switch(read(FETCH)), required_switch(read(BUILD)))
         self.assertEqual(required_switch(read(BUILD)), "1", "a headless payload must fail the build, not pass quietly")
 
+    def test_the_build_job_is_ordered_after_the_bundle_job(self) -> None:
+        """`needs` is per job, so this serialises every recipe behind a 20-minute job.
+
+        The alternative is worse: unbounded parallelism lets the opencode leg race the bundle
+        job, and since WEBUI_REQUIRED=1 fails the build without it, that race is lost every
+        time. The cost is wall clock; the fix that removes it is publishing the bundle as its
+        own package (then the job has nothing to do).
+        """
+        workflow = yaml.safe_load(read(WORKFLOW))
+        build = workflow["jobs"]["build"]
+        self.assertIn("webui", build["needs"], "the build job has to wait for the bundle job")
+        self.assertIn("detect", build["needs"])
+        # A failed bundle job must not silently skip the other recipes, and must not be hidden
+        # behind "no artifact found" either.
+        self.assertIn("always()", build["if"])
+        self.assertIn("needs.webui.result", build["if"])
+        names = [step.get("name") for step in build["steps"]]
+        guard = names.index("Require the web UI bundle")
+        download = names.index("Provide the web UI bundle")
+        self.assertLess(guard, download, "the message has to win over download-artifact's")
+        guard_run = build["steps"][guard]["run"]
+        self.assertIn("needs.webui.result", build["steps"][guard]["if"])
+        self.assertIn("Fix the webui job", guard_run)
+
+    def test_a_cache_hit_does_not_need_the_artifact(self) -> None:
+        # A restored tree already contains out/work/webui and fetch does not run again, so
+        # demanding the artifact there would fail a leg that has everything it needs.
+        build = yaml.safe_load(read(WORKFLOW))["jobs"]["build"]
+        for name in ("Provide the web UI bundle", "Check the web UI bundle arrived", "Require the web UI bundle"):
+            step = next(s for s in build["steps"] if s.get("name") == name)
+            self.assertIn("steps.reuse.outputs.hit != 'true'", step["if"], f"{name} ignores the cache hit")
+
     def test_the_artifact_lands_where_fetch_reads_it(self) -> None:
         """The workspace root, not src/: fetch deletes src/ and mounts the rest at /w.
 

@@ -130,8 +130,21 @@ jobs:
 
   build:
     name: build (${{ matrix.target.slug }})
-    needs: detect
-    if: needs.detect.outputs.has_targets == 'true'
+    needs: [detect, webui]
+    # Ordered after `webui` because opencode's payload embeds that artifact and
+    # WEBUI_REQUIRED=1 now fails the build without it: unbounded parallelism would make the
+    # opencode leg race a 20-minute job and lose every time.
+    #
+    # GitHub cannot express "this matrix leg waits for that job" - `needs` is per job - so the
+    # cost is that every recipe waits for the bundle job to finish, measured at +20-35 minutes
+    # of wall clock on a run that changes opencode. The alternative, polling for the artifact
+    # from inside a step, is a busy-wait in a workflow file; this is worse-looking and better.
+    # The cost disappears when the bundle is published as its own package (plan §12 D-W2/W4):
+    # then fetch pulls it from the group in seconds and this job has nothing to do.
+    #
+    # always() keeps a failed `webui` from silently skipping every recipe: the opencode leg
+    # fails at "Require the web UI bundle" and everything else builds normally.
+    if: always() && needs.detect.outputs.has_targets == 'true' && needs.webui.result != 'cancelled'
     # Self-hosted runners are addressed by one label (repository variable
     # RISCV_RUNNER=riscv64-builder); unset keeps the hosted images.
     runs-on: ${{ vars.RISCV_RUNNER || 'ubuntu-latest' }}
@@ -400,13 +413,30 @@ jobs:
       #
       # A "publish" target means only the delivery changed. Its tree is restored above
       # and re-packed for the publish job; nothing is fetched, built or tested again.
+      # A failure here should name the job that failed, not this one. It runs before the
+      # download so the message wins: download-artifact would only say "no artifact found".
+      - name: Require the web UI bundle
+        if: >-
+          matrix.target.mode != 'publish' && matrix.target.pkg == 'opencode' &&
+          steps.reuse.outputs.hit != 'true' && needs.webui.result != 'success'
+        run: |
+          echo "ERROR: the webui job did not succeed (${{ needs.webui.result }}), and opencode's" >&2
+          echo "  payload embeds that bundle: WEBUI_REQUIRED=1 in packages/opencode/2.6.3." >&2
+          echo "  Fix the webui job; this leg cannot build without its artifact." >&2
+          exit 1
+
       # The bundle goes to the *workspace root*, not into src/: the action mounts the workspace
       # as /w and sets SRC_DIR=src, so the drop-off point fetch reads is /w/webui. src/ would
       # be wrong twice over - fetch's clone starts with `rm -rf "$SRC_DIR"`, deleting anything
       # that was put there. (Measured: the first published payload went out headless this way,
       # and answered / with 404 while every job was green.)
+      #
+      # Skipped on a cache hit: a restored tree already carries out/work/webui, and fetch does
+      # not run again.
       - name: Provide the web UI bundle
-        if: matrix.target.mode != 'publish' && matrix.target.pkg == 'opencode'
+        if: >-
+          matrix.target.mode != 'publish' && matrix.target.pkg == 'opencode' &&
+          steps.reuse.outputs.hit != 'true'
         uses: actions/download-artifact@v4
         with:
           name: opencode-webui
@@ -416,7 +446,9 @@ jobs:
       # rather than after. With WEBUI_REQUIRED=1 fetch fails on its own if this is missing;
       # this step exists so the message names the artifact instead of the convention.
       - name: Check the web UI bundle arrived
-        if: matrix.target.mode != 'publish' && matrix.target.pkg == 'opencode'
+        if: >-
+          matrix.target.mode != 'publish' && matrix.target.pkg == 'opencode' &&
+          steps.reuse.outputs.hit != 'true'
         run: |
           set -euo pipefail
           for path in webui/index.html webui/app_bg.wasm web-bundle.json; do
