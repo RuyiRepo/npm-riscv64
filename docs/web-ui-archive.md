@@ -1,6 +1,6 @@
 # Building the web UI archive for a riscv64 opencode payload
 
-> Decided 2026-12-22: the bundle is **embedded at build time** and produced in CI - see
+> Done since 2026-12-23: the bundle is **embedded at build time** and produced in CI - see
 > `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12. The pipeline now does this itself:
 > `scripts/build_webui.sh` is the driver (same steps as below, plus the stamping), and
 > `.github/workflows/build.yml` runs it in an x64 job and hands the result to the riscv64 build

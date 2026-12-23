@@ -31,7 +31,7 @@ fails, npm reports `Failed to install OpenCode` — see the table at the end.
 | `run` (headless prompts) | works |
 | `acp` (agent client protocol) | works |
 | TUI | **not shipped.** The TUI imports `@opentui/core`, which installs a native callback on load; the riscv64 bun port runs JavaScriptCore without a JIT and refuses it (`bun:ffi requires the JIT`). Not a build defect — a capability the platform does not have. The cross-built `libopentui.so` and the patch that made it link are kept in `.dsh/opencode-riscv64-s1/` for the day a JIT-capable runtime exists. |
-| web UI | **embedded when the x64 job supplied a bundle.** `scripts/build_webui.sh` builds it (30–35 min cold, x64), the pipeline hands it over as `/w/webui` + `web-bundle.json`, and fetch/build verify its version and per-asset digests before embedding. While `WEBUI_REQUIRED=0` a build without one says so and answers `/` with 404. It is architecture independent, so the same bytes go into every platform's payload. |
+| web UI | **embedded, and verified on hardware.** `scripts/build_webui.sh` builds it (30–35 min cold, x64), the pipeline hands it over as `/w/webui` + `web-bundle.json`, and fetch/build verify its version and per-asset digests before embedding. `WEBUI_REQUIRED=1`: a build without one fails instead of shipping a payload whose only UI is a 404. It is architecture independent, so the same bytes go into every platform's payload. |
 
 ## How the two packages are built
 
@@ -54,8 +54,8 @@ and `.github/workflows/build.yml` runs that in its own `webui` job. Because the 
 that artifact and `WEBUI_REQUIRED=1` fails the build without it, **the `build` job waits for
 `webui`** (`needs` is per job, so every recipe waits): expect +20-35 minutes of wall clock on a
 run that changes opencode. Publishing the bundle as its own package removes the wait. The bundle is architecture
-independent and travels as `/w/webui` + `web-bundle.json`; embedding it costs **+16 MB** in the
-published payload tarball (98 → 114 MB). `WEBUI_REQUIRED` in `commands/{fetch,build}` decides
+independent and travels as `/w/webui` + `web-bundle.json`; embedding it costs **+18 MiB** in the
+published payload tarball (as delivered: 116.2 MiB, binary 209.4 MiB). `WEBUI_REQUIRED` in `commands/{fetch,build}` decides
 whether a build without one fails or merely says so; it is `0` until that job has run green.
 
 Two consequences are worth knowing before touching this recipe:
