@@ -27,6 +27,14 @@ on:
         description: "Reuse an opencode source checkout instead of cloning"
         type: string
         default: ""
+      reuse_run_id:
+        description: "Publish the bundle a previous run already built (its run id); empty = build now"
+        type: string
+        default: ""
+      reuse_artifact:
+        description: "Artifact name to reuse (empty = the run's opencode-webui-* artifact)"
+        type: string
+        default: ""
 
 # A later run of the same version replaces the earlier one - the registry accepts that for the
 # same name+version, and the whole point is that the digest changes.
@@ -47,6 +55,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Re-publishing a bundle a run already built costs a download instead of 15-30 minutes of
+      # Rust: the `webui` job in build.yml uploads the same tree, and --from-dir verifies it
+      # (version, asset list, per-asset digests) before publishing a byte of it.
+      - name: Fetch a previous run's bundle
+        if: inputs.reuse_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.reuse_run_id }}
+          pattern: ${{ inputs.reuse_artifact || 'opencode-webui-*' }}
+          path: ${{ runner.temp }}/webui
+          merge-multiple: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A downloaded artifact carries the *old* run's digest file, and the summary below reads
+      # that file to decide whether to say "Published". Losing it here is what keeps the answer
+      # about this run.
+      - name: Forget the previous run's verdict
+        if: inputs.reuse_run_id != ''
+        run: rm -f "$RUNNER_TEMP"/webui/webui-integrity*.txt
+
       # --install-tools installs rustup/the pinned channel + wasm32 + wasm-bindgen-cli, reading
       # every version from the opencode source tree it clones. pwsh and node come from the
       # runner image; the script stops with a message naming whichever is missing.
@@ -58,7 +86,13 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
         run: |
           set -euo pipefail
-          args=(--out "$RUNNER_TEMP/webui" --install-tools --publish)
+          if [ -n "${{ inputs.reuse_run_id }}" ]; then
+            # --source ci: only CI produces the artifact this path accepts, and the manifest must
+            # keep saying so - a re-published bundle is still the bundle that run built.
+            args=(--from-dir "$RUNNER_TEMP/webui" --publish --source ci)
+          else
+            args=(--out "$RUNNER_TEMP/webui" --install-tools --publish)
+          fi
           if [ -n "${{ inputs.version }}" ]; then args+=(--version "${{ inputs.version }}"); fi
           if [ -n "${{ inputs.source_dir }}" ]; then
             args+=(--source-dir "${{ inputs.source_dir }}" --skip-clone)
@@ -68,34 +102,44 @@ jobs:
 
       # The digest is the thing a human has to carry into commands/fetch, so it goes to the run's
       # summary as well as the log: one line to copy, no scrolling.
+      # The status is the headline, not a footnote: a digest is only worth copying when the
+      # registry serves it. A dry run's number is printed, and labeled, and nothing more.
       - name: Record the digest
         if: always()
         run: |
           set -euo pipefail
-          if [ -f "$RUNNER_TEMP/webui/webui-integrity.txt" ]; then
-            integrity="$(cat "$RUNNER_TEMP/webui/webui-integrity.txt")"
-          else
-            integrity="(none - the build did not reach the publish stage)"
-          fi
+          bundle="$(python3 scripts/webui_bundle.py describe --dir "$RUNNER_TEMP/webui/webui" 2>/dev/null || echo 'not built')"
           {
             echo "## web UI bundle"
             echo
-            echo "- bundle: $(python3 scripts/webui_bundle.py describe --dir "$RUNNER_TEMP/webui/webui" 2>/dev/null || echo 'not built')"
-            echo "- pin this in \`packages/opencode/<version>/commands/fetch\`:"
+            echo "- bundle: $bundle"
             echo
-            echo '```'
-            echo "WEBUI_INTEGRITY=$integrity"
-            echo '```'
+            if [ -f "$RUNNER_TEMP/webui/webui-integrity.txt" ]; then
+              echo "**Published.** Pin this in \`packages/opencode/<version>/commands/fetch\`:"
+              echo
+              echo '```'
+              echo "WEBUI_INTEGRITY=$(cat "$RUNNER_TEMP/webui/webui-integrity.txt")"
+              echo '```'
+            elif [ -f "$RUNNER_TEMP/webui/webui-integrity-dry-run.txt" ]; then
+              echo "**DRY RUN - nothing was published.** This digest is NOT in the registry;"
+              echo "do not pin it. Re-run this workflow with \`dry_run\` unchecked."
+              echo
+              echo '```'
+              echo "WEBUI_INTEGRITY=$(cat "$RUNNER_TEMP/webui/webui-integrity-dry-run.txt")"
+              echo '```'
+            else
+              echo "**No digest:** the run did not reach the publish stage (see the job log)."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the bundle and its manifest
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: opencode-webui-${{ github.run_number }}
+          name: opencode-webui-${{ github.run_number }}${{ inputs.dry_run && '-dry-run' || '' }}
           path: |
             ${{ runner.temp }}/webui/webui
             ${{ runner.temp }}/webui/web-bundle.json
-            ${{ runner.temp }}/webui/webui-integrity.txt
+            ${{ runner.temp }}/webui/webui-integrity*.txt
           if-no-files-found: warn
           retention-days: 30

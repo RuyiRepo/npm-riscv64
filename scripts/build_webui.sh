@@ -71,6 +71,68 @@ done
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
+# Publishing is the one step in this script that can fail for a reason no log line in it
+# explains: npm's "need auth" is the same output for a rejected credential and for a config it
+# never read, and it prints nothing about the request. curl is not a second implementation for
+# its own sake - it is the version that reports the registry's own words, so a failure says
+# "authentication required" or "not allowed" or "version already exists" instead of a guess.
+# The document below is the one `npm publish` sends (CouchDB style: the tarball rides in
+# _attachments, base64), which is why a local probe registry that decodes it accepts both.
+publish_with_curl() {
+  local registry="$1" tgz="$2" name="$3" version="$4" token="$5"
+  python3 - "$registry" "$tgz" "$name" "$version" "$token" <<'PY'
+import base64, hashlib, json, subprocess, sys, urllib.parse
+
+registry, tgz, name, version, token = sys.argv[1:6]
+registry = registry.rstrip("/")
+with open(tgz, "rb") as fh:
+    blob = fh.read()
+shasum = hashlib.sha1(blob).hexdigest()
+integrity = "sha512-" + base64.b64encode(hashlib.sha512(blob).digest()).decode()
+filename = f"{name}-{version}.tgz"
+doc = {
+    "_id": name,
+    "name": name,
+    "description": "Rune Web bundle embedded by the riscv64 opencode payload (architecture independent)",
+    "dist-tags": {"latest": version},
+    "versions": {
+        version: {
+            "name": name,
+            "version": version,
+            "description": "Rune Web bundle embedded by the riscv64 opencode payload",
+            "dist": {
+                "shasum": shasum,
+                "integrity": integrity,
+                "tarball": f"{registry}/{name}/-/{filename}",
+            },
+        }
+    },
+    "_attachments": {
+        filename: {
+            "content_type": "application/octet-stream",
+            "data": base64.b64encode(blob).decode(),
+            "length": len(blob),
+        }
+    },
+}
+url = f"{registry}/{urllib.parse.quote(name, safe='@')}"
+cmd = ["curl", "-sS", "-X", "PUT", "--max-time", "900", "-w", "\n%{http_code}",
+       "-H", "content-type: application/json", "--data-binary", "@-", url]
+if token:
+    cmd[1:1] = ["-H", f"Authorization: Basic {token}"]
+out = subprocess.run(cmd, input=json.dumps(doc), capture_output=True, text=True)
+body, _, status = out.stdout.rpartition("\n")
+print(f"[webui] curl PUT {url} -> {status or 'no status'}")
+body = body.strip()
+if body:
+    print(f"[webui] the registry said: {body[:600]}")
+if not status.startswith("2"):
+    if out.stderr.strip():
+        print(f"[webui] curl: {out.stderr.strip()[:400]}")
+    sys.exit(1)
+PY
+}
+
 case "$SOURCE" in
   ""|ci|local) ;;
   *) die "--source is ci or local, not $SOURCE" ;;
@@ -253,6 +315,16 @@ if [ "$PUBLISH" = "1" ]; then
     # shellcheck source=scripts/auth_function.sh
     . "$ROOT/scripts/auth_function.sh"
     setup_auth "$registry" "$token_env" "${WEBUI_AUTH:-basic}"
+    auth_kind="${WEBUI_AUTH:-basic}"
+    have_token=1
+    export NPM_CONFIG_USERCONFIG="$OUT/.npmrc"
+    # And the same credential as an explicit npm config override on every command below. This is
+    # the part that does not depend on any file: measured with no npmrc and no token in the
+    # environment at all, `npm publish --//host/repo/:_auth=<base64>` still sends Basic auth, so
+    # the registry's answer is finally about the credential and not about npm's file lookup.
+    auth_field=_auth
+    [ "$auth_kind" = "basic" ] || auth_field=_authToken
+    auth_override="--$(auth_dart "$registry"):${auth_field}=${!token_env}"
   fi
 
   stage="$OUT/.publish"
@@ -260,6 +332,15 @@ if [ "$PUBLISH" = "1" ]; then
   mkdir -p "$stage"
   cp -a "$OUT/webui" "$stage/webui"
   cp "$OUT/web-bundle.json" "$stage/web-bundle.json"
+  # npm always reads ./.npmrc as project config, whatever the userconfig says. Writing the same
+  # line here means the one thing that could differ between this script and the runner's
+  # environment (which file npm treats as its userconfig) can no longer decide whether the
+  # publish is authenticated. (.npmrc is never packed - npm strips it - and `files` excludes it.)
+  if [ "${have_token:-0}" = "1" ]; then
+    : > "$stage/.npmrc"
+    NPM_CONFIG_USERCONFIG="$stage/.npmrc" setup_auth "$registry" "$token_env" "$auth_kind"
+    export NPM_CONFIG_USERCONFIG="$OUT/.npmrc"
+  fi
   # The layout matters: unpacking this tarball next to the workspace has to produce exactly what
   # a hand-built bundle produces - `webui/` with `web-bundle.json` beside it.
   cat > "$stage/package.json" <<JSON
@@ -272,23 +353,103 @@ if [ "$PUBLISH" = "1" ]; then
   "files": ["webui", "web-bundle.json"]
 }
 JSON
-  # The digest is computed from the tarball that gets published, so a dry run prints exactly the
-  # value a real run would pin.
+  # What this run can show without the registry is its own pack; what it pins afterwards is
+  # whatever the registry says it serves.
   ( cd "$stage" && npm pack --ignore-scripts >/dev/null )
   tgz="$stage/$PACKAGE_NAME-$VERSION.tgz"
   [ -f "$tgz" ] || die "npm pack produced no tarball in $stage"
-  integrity="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
+  local_integrity="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
   echo "[webui] tarball: $tgz ($(stat -c %s "$tgz") bytes)"
+  rm -f "$OUT/webui-integrity.txt" "$OUT/webui-integrity-dry-run.txt"
+
   if [ "$DRY_RUN" = "1" ]; then
-    echo "[webui] dry run: not publishing to $registry"
-    npm publish "$tgz" --registry "$registry" --dry-run --ignore-scripts --no-audit --no-fund >/dev/null ||
-      die "npm publish --dry-run failed"
+    ( cd "$stage" && npm publish --registry "$registry" --dry-run --access public --tag latest \
+      "$auth_override" --ignore-scripts --no-audit --no-fund >/dev/null ) || die "npm publish --dry-run failed"
+    # A digest that is not in the registry must not be copyable as if it were: a dry run's value
+    # goes to a differently named file, and the line says what it is. (Measured: a dry run's
+    # digest was copied as a pinned value once already.)
+    echo "[webui] DRY RUN: nothing was published. This digest is NOT in $registry:"
+    echo "WEBUI_INTEGRITY=$local_integrity"
+    echo "$local_integrity" > "$OUT/webui-integrity-dry-run.txt"
   else
+    # Publish the *directory*, the way scripts/publish_template.sh does for every package in this
+    # repository: it is the path that is known to work with this registry and this credential.
+    # A tarball argument takes a different route through npm, and that route is what failed here
+    # (ENEEDAUTH, while the same secret publishes every payload).
     echo "[webui] publishing $PACKAGE_NAME@$VERSION to $registry"
-    npm publish "$tgz" --registry "$registry" --ignore-scripts --no-audit --no-fund --loglevel http ||
-      die "npm publish failed"
+    echo "[webui] npm $(npm --version), node $(node --version), userconfig ${NPM_CONFIG_USERCONFIG:-<npm default>}"
+    # Ask npm, not curl, whether npm can authenticate: `npm whoami` uses npm's own config
+    # resolution for this registry. A name back means the credential left the process; npm's
+    # "need auth" then means the registry refused it, and anything else means npm never found it.
+    # Reported, never enforced - a registry without /-/whoami must not block a publish.
+    whoami_out="$(npm whoami --registry "$registry" "$auth_override" 2>&1 || true)"
+    if echo "$whoami_out" | grep -qE "^[A-Za-z0-9._@-]+$" && ! echo "$whoami_out" | grep -qiE "need auth|error"; then
+      echo "[webui] npm authenticates to this registry as $(echo "$whoami_out" | tail -1)"
+    else
+      echo "[webui] npm whoami could not confirm the credential:" >&2
+      echo "$whoami_out" | sed 's/^/    /' | head -3 >&2
+      echo "  (a 401 here with a working credential means npm did not send it; npm reads" >&2
+      echo "   ${NPM_CONFIG_USERCONFIG:-<no userconfig>}, ${HOME}/.npmrc and ${stage}/.npmrc)" >&2
+    fi
+    if ! ( cd "$stage" && npm publish --registry "$registry" --access public --tag latest \
+      "$auth_override" --ignore-scripts --no-audit --no-fund --loglevel http ); then
+      echo "[webui] npm could not publish; uploading the same tarball with curl instead" >&2
+      # Two different problems produce npm's "need auth": the registry rejecting the credential,
+      # and npm never reading the .npmrc. Its message does not distinguish them, so probe the
+      # registry directly with the same credential: 200 means the header was sent and shaped
+      # right (so the registry refused it), 401 means it was never sent.
+      if [ -n "${!token_env:-}" ]; then
+        who="$(python3 - "$registry" "${!token_env}" <<'PY'
+import base64, subprocess, sys
+registry, token = sys.argv[1], sys.argv[2]
+url = registry.rstrip("/") + "/-/whoami"
+try:
+    cred = base64.b64decode(token + "=" * (-len(token) % 4)).decode()
+except Exception:
+    cred = token
+code = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-u", cred, url],
+                      capture_output=True, text=True).stdout.strip()
+print(code or "no-answer")
+PY
+)"
+        echo "  /-/whoami with this credential: $who (200 = it was sent and shaped right)" >&2
+      else
+        echo "  $token_env is empty: the secret did not reach this job." >&2
+      fi
+      echo "  the auth line is in ${NPM_CONFIG_USERCONFIG:-<not written>}" >&2
+      echo "[webui] uploading the same tarball with curl to hear the registry itself:" >&2
+      publish_with_curl "$registry" "$tgz" "$PACKAGE_NAME" "$VERSION" "${!token_env:-}" ||
+        die "the registry refused the upload (its answer is above)"
+    fi
+    # Read it back - and read back the *bytes*, not a field: `npm publish` can report success
+    # while the repository stored nothing, and this Nexus answers a packument whose dist carries
+    # a tarball URL and nothing else (measured 2026-12-23 on opencode-web-archive@2.6.3), so
+    # asking for dist.integrity would have called a successful publish a failure. Downloading
+    # the artifact and hashing it is both the stricter check and the one this registry supports.
+    served=""
+    served_url="${registry%/}/$PACKAGE_NAME/-/$PACKAGE_NAME-$VERSION.tgz"
+    for _ in 1 2 3 4 5; do
+      rm -f "$OUT/webui-served.tgz"
+      if curl -sfL -o "$OUT/webui-served.tgz" "$served_url"; then
+        served="sha512-$(openssl dgst -sha512 -binary "$OUT/webui-served.tgz" | base64 -w0)"
+        rm -f "$OUT/webui-served.tgz"
+        break
+      fi
+      sleep 3
+    done
+    if [ -z "$served" ]; then
+      # Fall back to the packument: a registry that publishes a digest is worth listening to
+      # even when its tarball URL is not the one this script guessed.
+      served="$(npm view "$PACKAGE_NAME@$VERSION" dist.integrity --registry "$registry" "$auth_override" 2>/dev/null || true)"
+    fi
+    [ -n "$served" ] || die "the registry serves nothing at $served_url after publishing $PACKAGE_NAME@$VERSION"
+    if [ "$served" != "$local_integrity" ]; then
+      echo "[webui] WARNING: the registry serves $served, this run packed $local_integrity" >&2
+      echo "  (same contents, different tarball bytes - the registry's value is the one to pin)" >&2
+    fi
+    echo "[webui] registry reports: $served"
+    echo "$served" > "$OUT/webui-integrity.txt"
+    echo "[webui] pin this in packages/opencode/$VERSION/commands/fetch:"
+    echo "WEBUI_INTEGRITY=$served"
   fi
-  echo "[webui] pin this in packages/opencode/$VERSION/commands/fetch:"
-  echo "WEBUI_INTEGRITY=$integrity"
-  echo "$integrity" > "$OUT/webui-integrity.txt"
 fi

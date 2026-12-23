@@ -1,11 +1,13 @@
 # Building the web UI archive for a riscv64 opencode payload
 
-> Done since 2026-12-23: the bundle is **embedded at build time** and produced in CI - see
-> `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12. The pipeline now does this itself:
-> `scripts/build_webui.sh` is the driver (same steps as below, plus the stamping), and
-> `.github/workflows/build.yml` runs it in an x64 job and hands the result to the riscv64 build
-> as `/w/webui` + `web-bundle.json`. This page stays as the by-hand procedure - what the driver
-> automates, and how to get a bundle when no x64 job is available.
+> Done since 2026-12-23: the bundle is **embedded at build time** and fetched from the registry
+> - see `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12. `scripts/build_webui.sh` is the
+> driver (same steps as below, plus the stamping); the result ships as the package
+> `opencode-web-archive` and `packages/opencode/2.6.3/commands/fetch` pins its sha512, so the
+> riscv64 build no longer waits for an x64 job. `.github/workflows/webui-publish.yml` builds
+> and publishes a new version's bundle (or re-publishes one a previous run built). This page
+> stays as the by-hand procedure - what the driver automates, and how to get a bundle when no
+> registry is reachable.
 
 opencode's CLI embeds a browser application ("Rune", a Rust/WebGPU app compiled to
 WebAssembly) and serves it from `opencode serve` at `/`. The bundle is **architecture
@@ -34,6 +36,32 @@ scripts/build_webui.sh --out dist/ --install-tools   # -> dist/webui/ + dist/web
 # publish it as the package fetch prefers (opencode-web-archive), then pin the digest
 scripts/build_webui.sh --from-dir dist/ --publish --dry-run   # prints WEBUI_INTEGRITY
 scripts/build_webui.sh --from-dir dist/ --publish             # needs NODE_AUTH_TOKEN
+```
+
+Publishing is the one step that talks to a registry, so it is also the one step whose failures
+have to be legible:
+
+- the credential reaches npm three ways - the userconfig, the publish directory's own `.npmrc`,
+  and an explicit `--//host/repository/name/:_auth=<base64>` on the command line - because npm's
+  "need auth" is the *same message* for "the registry refused this credential" and "npm never
+  read the config", printed with no HTTP line at all;
+- `npm whoami` runs first: a username back means npm found the credential, so a later refusal is
+  about the credential;
+- if npm still fails, the same tarball is uploaded with `curl`, which prints **the registry's own
+  answer** ("authentication required", "not allowed", "version already exists") instead of npm's
+  two-way ambiguity. The document it PUTs is the one `npm publish` sends (CouchDB style, the
+  tarball base64 inside `_attachments`);
+- whichever path succeeds, the digest that gets pinned is the one `npm view
+  <name>@<version> dist.integrity` reports afterwards - not the one packed locally. A pin is only
+  worth writing if the registry serves it.
+
+To publish a bundle **a CI run already built** (no 15-30 minute rebuild), dispatch
+`.github/workflows/webui-publish.yml` with `reuse_run_id` set to that run's id: it downloads the
+run's `opencode-webui-*` artifact and publishes it with `--from-dir`, which re-verifies the
+version, the asset list and every asset digest first.
+
+```bash
+# (continued) the by-hand path, if you want the stages separately
 
 # the by-hand path, if you want the stages separately
 # once, on an x64 Linux host

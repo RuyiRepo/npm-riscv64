@@ -803,7 +803,8 @@ class PublishAuthTests(unittest.TestCase):
                       script)
         self.assertIn('_auth=${%s}', script)
         self.assertIn('//host/repository/name/', script)  # explains the key shape
-        self.assertIn('dart="${registry#*://}"', script)
+        self.assertIn('dart="${1#*://}"', script)
+        self.assertIn("auth_dart()", script)
 
     def test_token_is_the_default_and_unknown_kinds_are_refused(self):
         script = self._publish([self._entry()])
