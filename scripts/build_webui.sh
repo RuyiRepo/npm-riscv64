@@ -393,7 +393,7 @@ JSON
     fi
     if ! ( cd "$stage" && npm publish --registry "$registry" --access public --tag latest \
       "$auth_override" --ignore-scripts --no-audit --no-fund --loglevel http ); then
-      echo "ERROR: npm publish failed." >&2
+      echo "[webui] npm could not publish; uploading the same tarball with curl instead" >&2
       # Two different problems produce npm's "need auth": the registry rejecting the credential,
       # and npm never reading the .npmrc. Its message does not distinguish them, so probe the
       # registry directly with the same credential: 200 means the header was sent and shaped
@@ -421,15 +421,28 @@ PY
       publish_with_curl "$registry" "$tgz" "$PACKAGE_NAME" "$VERSION" "${!token_env:-}" ||
         die "the registry refused the upload (its answer is above)"
     fi
-    # Read it back: `npm publish` can report success while the repository stored nothing, and a
-    # pin is only worth writing if the registry will serve it.
+    # Read it back - and read back the *bytes*, not a field: `npm publish` can report success
+    # while the repository stored nothing, and this Nexus answers a packument whose dist carries
+    # a tarball URL and nothing else (measured 2026-12-23 on opencode-web-archive@2.6.3), so
+    # asking for dist.integrity would have called a successful publish a failure. Downloading
+    # the artifact and hashing it is both the stricter check and the one this registry supports.
     served=""
+    served_url="${registry%/}/$PACKAGE_NAME/-/$PACKAGE_NAME-$VERSION.tgz"
     for _ in 1 2 3 4 5; do
-      served="$(npm view "$PACKAGE_NAME@$VERSION" dist.integrity --registry "$registry" "$auth_override" 2>/dev/null || true)"
-      [ -n "$served" ] && break
+      rm -f "$OUT/webui-served.tgz"
+      if curl -sfL -o "$OUT/webui-served.tgz" "$served_url"; then
+        served="sha512-$(openssl dgst -sha512 -binary "$OUT/webui-served.tgz" | base64 -w0)"
+        rm -f "$OUT/webui-served.tgz"
+        break
+      fi
       sleep 3
     done
-    [ -n "$served" ] || die "the registry does not report $PACKAGE_NAME@$VERSION after publishing it"
+    if [ -z "$served" ]; then
+      # Fall back to the packument: a registry that publishes a digest is worth listening to
+      # even when its tarball URL is not the one this script guessed.
+      served="$(npm view "$PACKAGE_NAME@$VERSION" dist.integrity --registry "$registry" "$auth_override" 2>/dev/null || true)"
+    fi
+    [ -n "$served" ] || die "the registry serves nothing at $served_url after publishing $PACKAGE_NAME@$VERSION"
     if [ "$served" != "$local_integrity" ]; then
       echo "[webui] WARNING: the registry serves $served, this run packed $local_integrity" >&2
       echo "  (same contents, different tarball bytes - the registry's value is the one to pin)" >&2

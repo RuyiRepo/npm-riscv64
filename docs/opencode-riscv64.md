@@ -42,21 +42,35 @@ with it listed.
 
 | step | what it does |
 | --- | --- |
-| fetch | clones `anomalyco/opencode` at `v2.6.3`; downloads **upstream's** wrapper tarball from the baseline registry (`RUYI_NPM_BASELINE`) and checks its pinned sha512; downloads the six native payloads this project publishes, from the group; stages the Rune Web bundle handed over at `/w/webui` and verifies its version and per-asset digests; writes one lockfile record per republished package |
+| fetch | clones `anomalyco/opencode` at `v2.6.3`; downloads **upstream's** wrapper tarball from the baseline registry (`RUYI_NPM_BASELINE`) and checks its pinned sha512; downloads the six native payloads this project publishes, from the group; stages the Rune Web bundle from `opencode-web-archive@2.6.3` (pinned sha512, 40.5 MB, ~1 s) - or from a bundle handed over at `/w/webui` - and verifies its version and per-asset digests; writes one lockfile record per republished package |
 | patch | applies `upstream/0001-riscv64-target.patch` (target triple, ripgrep release lookup, PTY payload path) and reshapes `bun.lock` from those records (`scripts/lock_patch.py`) |
 | build | `bun install`, stages the payloads, then `bun build --compile` with this project's riscv64 bun (≈11 min under qemu) into `out/cli-linux-riscv64`; copies the ICU libraries into the payload **and** the wrapper, and the notice into both |
 | test | replays the install offline — a scratch `node_modules/@opencode/{cli,cli-linux-riscv64}`, the manifest edits the publish step applies, `node postinstall.mjs`, then the copied binary's `--version` — and then runs `--version`, `--help`, `run --help`, `acp --help` and a live `serve` probe |
 | publish | publishes the payload, then the wrapper (`cpu` gains `riscv64` via `manifest_append`, `optionalDependencies` gains the payload) |
 
 The browser app is the one input that is not built here (plan §12): it is a wasm32 crate
-driven by a pwsh script, so `scripts/build_webui.sh` builds it on an x64 host in 30-35 minutes
-and `.github/workflows/build.yml` runs that in its own `webui` job. Because the payload embeds
-that artifact and `WEBUI_REQUIRED=1` fails the build without it, **the `build` job waits for
-`webui`** (`needs` is per job, so every recipe waits): expect +20-35 minutes of wall clock on a
-run that changes opencode. Publishing the bundle as its own package removes the wait. The bundle is architecture
-independent and travels as `/w/webui` + `web-bundle.json`; embedding it costs **+18 MiB** in the
-published payload tarball (as delivered: 116.2 MiB, binary 209.4 MiB). `WEBUI_REQUIRED` in `commands/{fetch,build}` decides
-whether a build without one fails or merely says so; it is `0` until that job has run green.
+driven by a pwsh script, so `scripts/build_webui.sh` builds it on an x64 host in 30-35 minutes.
+It is **not** part of this workflow any more. The bundle travels as the package
+`opencode-web-archive@2.6.3` (published by `.github/workflows/webui-publish.yml`, or by the
+driver directly), and `commands/fetch` pins its sha512 and re-checks a per-asset manifest inside
+it (`scripts/webui_bundle.py`). A run that changes opencode therefore costs no extra wall clock:
+fetch pulls 40.5 MB from the group in about a second.
+
+Until 2026-12-23 that input arrived as an artifact from an x64 `webui` job, and because
+`needs` is per job, **every** recipe waited 20-35 minutes for a bundle only opencode's leg
+needed. The pin is what removed that wait - see
+`.dsh/change-logs/opencode-riscv64-S6c-webui发布认证-2026-12-23.md` for why publishing it took
+four attempts.
+
+The bundle is architecture independent and lands as `/w/src/out/work/webui` + `web-bundle.json`;
+embedding it costs **+18 MiB** in the published payload tarball (as delivered: 116.2 MiB, binary
+209.4 MiB). `WEBUI_REQUIRED` in `commands/{fetch,build}` decides whether a build without one
+fails or merely says so: it is `1`, and with the pin in place a missing bundle means a broken
+registry path, not a merely smaller payload.
+
+To build the bundle for a **new** opencode version: `scripts/build_webui.sh --out dist/
+--install-tools --publish` (or the dispatch-only workflow, with `reuse_run_id` to re-publish a
+bundle a previous run already built), then pin the `WEBUI_INTEGRITY=` line it prints.
 
 Two consequences are worth knowing before touching this recipe:
 

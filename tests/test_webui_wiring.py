@@ -75,83 +75,50 @@ class WebUiWiringTests(unittest.TestCase):
         self.assertEqual(required_switch(read(FETCH)), required_switch(read(BUILD)))
         self.assertEqual(required_switch(read(BUILD)), "1", "a headless payload must fail the build, not pass quietly")
 
-    def test_the_build_job_is_ordered_after_the_bundle_job(self) -> None:
-        """`needs` is per job, so this serialises every recipe behind a 20-minute job.
+    def test_the_bundle_is_a_package_now_not_a_job(self) -> None:
+        """The hand-off job is gone because the bundle is pinned by digest.
 
-        The alternative is worse: unbounded parallelism lets the opencode leg race the bundle
-        job, and since WEBUI_REQUIRED=1 fails the build without it, that race is lost every
-        time. The cost is wall clock; the fix that removes it is publishing the bundle as its
-        own package (then the job has nothing to do).
+        While it existed, `needs` is per job, so *every* recipe waited 20-35 minutes for an x64
+        job that only opencode's leg needed. The pin is what removes that wait: fetch pulls the
+        package from the group in seconds (measured: 0.8 s for 40.5 MB).
         """
         workflow = yaml.safe_load(read(WORKFLOW))
+        self.assertNotIn("webui", workflow["jobs"], "the x64 hand-off job should be gone")
         build = workflow["jobs"]["build"]
-        self.assertIn("webui", build["needs"], "the build job has to wait for the bundle job")
-        self.assertIn("detect", build["needs"])
-        # A failed bundle job must not silently skip the other recipes, and must not be hidden
-        # behind "no artifact found" either.
-        self.assertIn("always()", build["if"])
-        self.assertIn("needs.webui.result", build["if"])
-        names = [step.get("name") for step in build["steps"]]
-        guard = names.index("Require the web UI bundle")
-        download = names.index("Provide the web UI bundle")
-        self.assertLess(guard, download, "the message has to win over download-artifact's")
-        guard_run = build["steps"][guard]["run"]
-        self.assertIn("needs.webui.result", build["steps"][guard]["if"])
-        self.assertIn("Fix the webui job", guard_run)
+        self.assertEqual(build["needs"], ["detect"], "no job to wait for any more")
+        names = [step.get("name", "") for step in build["steps"]]
+        for gone in ("Require the web UI bundle", "Provide the web UI bundle",
+                     "Check the web UI bundle arrived"):
+            self.assertNotIn(gone, names, "the hand-off steps have nothing to hand over any more")
+        runs = "\n".join(str(step.get("run", "")) for step in build["steps"])
+        self.assertNotIn("--install-tools", runs, "the bundle is no longer built in this workflow")
 
-    def test_a_cache_hit_does_not_need_the_artifact(self) -> None:
-        # A restored tree already contains out/work/webui and fetch does not run again, so
-        # demanding the artifact there would fail a leg that has everything it needs.
-        build = yaml.safe_load(read(WORKFLOW))["jobs"]["build"]
-        for name in ("Provide the web UI bundle", "Check the web UI bundle arrived", "Require the web UI bundle"):
-            step = next(s for s in build["steps"] if s.get("name") == name)
-            self.assertIn("steps.reuse.outputs.hit != 'true'", step["if"], f"{name} ignores the cache hit")
-
-    def test_the_artifact_lands_where_fetch_reads_it(self) -> None:
-        """The workspace root, not src/: fetch deletes src/ and mounts the rest at /w.
-
-        Measured failure: `path: src` on the download step put the bundle where fetch's clone
-        wipe removed it, the build went headless by design (WEBUI_REQUIRED was 0), and the
-        published payload answered / with 404 while every job was green.
-        """
-        job = yaml.safe_load(read(WORKFLOW))["jobs"]["build"]
-        steps = {step.get("name"): step for step in job["steps"]}
-        drop = steps["Provide the web UI bundle"]
-        self.assertEqual(drop["with"]["path"], ".", "the artifact has to land at the workspace root")
-        self.assertNotIn("src", drop["with"]["path"])
-        # And there is a step that says so before the compile, naming the artifact.
-        check = steps["Check the web UI bundle arrived"]["run"]
-        for path in ("webui/index.html", "webui/app_bg.wasm", "web-bundle.json"):
-            self.assertIn(path, check)
-        self.assertIn("--expect-version", check)
+    def test_the_pin_is_a_digest_of_the_package_the_registry_serves(self) -> None:
+        fetch = read(FETCH)
+        pin = re.search(r'^WEBUI_INTEGRITY="([^"]*)"', fetch, re.M).group(1)
+        self.assertRegex(pin, r"^sha512-[A-Za-z0-9+/]{86}==$", "the pin is a sha512 SRI, base64")
+        self.assertIn('WEBUI_VERSION="$VERSION"', fetch)
+        self.assertIn("WEBUI_PACKAGE=\"opencode-web-archive\"", fetch)
+        self.assertIn("WEBUI_REQUIRED=1", fetch)
+        # fetch verifies it two ways: the tarball digest, and the per-asset manifest inside.
+        self.assertIn('if [ "$tarball_digest" != "$WEBUI_INTEGRITY" ]', fetch)
+        self.assertIn("webui_bundle.py", fetch)
+        # And the hand-delivered bundle still wins over the pin, which keeps the local path.
+        self.assertIn('if [ -d "$dropped" ]', fetch)
 
     def test_a_missing_bundle_is_said_out_loud(self) -> None:
         self.assertIn("this payload will answer / with 404", read(FETCH))
         self.assertIn("the payload will answer / with 404", read(BUILD))
 
-    def test_the_workflow_builds_the_bundle_on_its_own_runner(self) -> None:
-        workflow = yaml.safe_load(read(WORKFLOW))
-        job = workflow["jobs"]["webui"]
-        # A separate label on purpose: RISCV_RUNNER may name an arm64 or riscv64 host, which is
-        # fine for containerised recipes and useless for a native wasm toolchain.
+    def test_the_publish_workflow_still_builds_a_new_version(self) -> None:
+        """build.yml no longer builds the bundle, so this file is the only place that does."""
+        workflow = yaml.safe_load(read(PUBLISH_WORKFLOW))
+        job = workflow["jobs"]["publish"]
         self.assertIn("WEBUI_RUNNER", job["runs-on"])
-        self.assertIn("opencode", job["if"])
-        steps = job["steps"]
-        self.assertTrue(any("scripts/build_webui.sh" in str(step.get("run", "")) for step in steps))
-        upload = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact")]
-        self.assertEqual(len(upload), 1)
-        self.assertEqual(upload[0]["with"]["name"], "opencode-webui")
-
-    def test_the_build_job_receives_the_bundle_before_the_action_runs(self) -> None:
-        workflow = yaml.safe_load(read(WORKFLOW))
-        steps = workflow["jobs"]["build"]["steps"]
-        names = [step.get("name", "") for step in steps]
-        drop = names.index("Provide the web UI bundle")
-        run = names.index("Run composite action")
-        self.assertLess(drop, run, "the bundle has to be in the workspace before fetch runs")
-        step = steps[drop]
-        self.assertEqual(step["with"]["path"], ".", "the workspace is what the action mounts as /w")
-        self.assertIn("opencode", step["if"], "only the opencode recipe embeds it")
+        runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        self.assertIn("scripts/build_webui.sh", runs)
+        self.assertIn("--install-tools", runs)
+        self.assertNotIn("packages/desktop", runs, "the workflow reads a path that is not in this repository")
 
     def test_staged_but_not_embedded_is_a_failure(self) -> None:
         # The dangerous state: a bundle was there, the embed silently did not happen, and the
@@ -173,16 +140,18 @@ class WebUiWiringTests(unittest.TestCase):
     def test_the_workflow_never_reads_upstreams_tree(self) -> None:
         """This repository does not contain packages/desktop; only the clone does.
 
-        Measured failure: the first version of the webui job had a "Install the wasm
+        Measured failure: the first version of the webui job had an "Install the wasm
         toolchain" step that read packages/desktop/rust-toolchain.toml from the checkout, and
         CI died with "sed: can't read packages/desktop/rust-toolchain.toml". The pins belong in
-        the driver, which reads them *after* cloning - `--install-tools` is how the workflow
-        asks for them to be installed.
+        the driver, which reads them *after* cloning - `--install-tools` is how a workflow asks
+        for them to be installed. The job moved to webui-publish.yml; the rule did not.
         """
-        job = yaml.safe_load(read(WORKFLOW))["jobs"]["webui"]
-        runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
-        self.assertNotIn("packages/desktop", runs, "the workflow reads a path that is not in this repository")
-        self.assertIn("--install-tools", runs, "the workflow has to ask for the toolchain install")
+        for workflow in (WORKFLOW, PUBLISH_WORKFLOW):
+            runs = "\n".join(
+                str(step.get("run", "")) for job in yaml.safe_load(read(workflow))["jobs"].values()
+                for step in job.get("steps", [])
+            )
+            self.assertNotIn("packages/desktop", runs, f"{workflow.name} reads a path that is not in this repository")
         # And the install has to be the driver's, not a second copy in YAML.
         self.assertIn("--install-tools", read(DRIVER))
 

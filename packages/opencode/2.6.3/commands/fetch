@@ -55,13 +55,18 @@ VERSION="${RECIPE_VERSION:-2.6.3}"
 # the group registry aggregates this project's own publishes, so a name+version can
 # answer with a tarball this recipe did not choose.
 #
-# The web UI bundle is one of these - but note that its digest is pinned by the *package*
-# this repository publishes from scripts/build_webui.sh, and that fetch additionally checks
-# a per-asset manifest inside it (scripts/webui_bundle.py). Until that package exists the pin
-# stays empty and fetch insists on a bundle being handed over instead of building headless.
+# The web UI bundle is one of these. It arrives as the package this repository publishes with
+# scripts/build_webui.sh (W4), pinned here by the digest of the bytes the registry serves, and
+# fetch additionally checks a per-asset manifest inside it (scripts/webui_bundle.py), so a
+# tarball that is not the page this binary was tested with cannot be staged.
+#
+# sha512 of opencode-web-archive-2.6.3.tgz as downloaded from the group registry: the tarball
+# build.yml's x64 job packed for the 2026-12-23 run (40,555,719 bytes, 332 files, bundle
+# fingerprint sha256:6454bde0...). A hand-delivered bundle at $SRC_DIR/../webui still wins over
+# this pin, which is what keeps the "drop in a bundle you just built" path working.
 WEBUI_PACKAGE="opencode-web-archive"
 WEBUI_VERSION="$VERSION"
-WEBUI_INTEGRITY=""
+WEBUI_INTEGRITY="sha512-DPo2UyJHYe5nLX8jxJMSMi6/XLshaeJafrm/3CM/NAs3Nd3MjDRGaPrZVb4dR3/wpvhl12DwKpn7hEDxGo0xWw=="
 # 0 = a payload without the page is acceptable and says so out loud; 1 = no bundle, no build.
 #
 # It is 1. The x64 job has run, and the reason is measured: while this was 0, a pipeline whose
@@ -237,11 +242,12 @@ stage_webui() {
       echo "  Nothing was handed over at $dropped and no digest is pinned, while" >&2
       echo "  WEBUI_REQUIRED=1 in commands/fetch." >&2
       echo "  Build it with scripts/build_webui.sh (x64), or publish it and pin its digest." >&2
+      echo "  (WEBUI_INTEGRITY is the sha512 of the tarball the registry serves.)" >&2
       exit 1
     fi
     echo "[fetch] NOTE: no web UI bundle - this payload will answer / with 404." >&2
     echo "  Drop one at $dropped (scripts/build_webui.sh produces it), or pin" >&2
-    echo "  WEBUI_INTEGRITY once the package exists; then this line disappears." >&2
+    echo "  WEBUI_INTEGRITY; then this line disappears." >&2
     rmdir "$dest" 2>/dev/null || true
     return 0
   fi

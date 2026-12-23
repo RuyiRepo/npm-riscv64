@@ -1,11 +1,13 @@
 # Building the web UI archive for a riscv64 opencode payload
 
-> Done since 2026-12-23: the bundle is **embedded at build time** and produced in CI - see
-> `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12. The pipeline now does this itself:
-> `scripts/build_webui.sh` is the driver (same steps as below, plus the stamping), and
-> `.github/workflows/build.yml` runs it in an x64 job and hands the result to the riscv64 build
-> as `/w/webui` + `web-bundle.json`. This page stays as the by-hand procedure - what the driver
-> automates, and how to get a bundle when no x64 job is available.
+> Done since 2026-12-23: the bundle is **embedded at build time** and fetched from the registry
+> - see `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12. `scripts/build_webui.sh` is the
+> driver (same steps as below, plus the stamping); the result ships as the package
+> `opencode-web-archive` and `packages/opencode/2.6.3/commands/fetch` pins its sha512, so the
+> riscv64 build no longer waits for an x64 job. `.github/workflows/webui-publish.yml` builds
+> and publishes a new version's bundle (or re-publishes one a previous run built). This page
+> stays as the by-hand procedure - what the driver automates, and how to get a bundle when no
+> registry is reachable.
 
 opencode's CLI embeds a browser application ("Rune", a Rust/WebGPU app compiled to
 WebAssembly) and serves it from `opencode serve` at `/`. The bundle is **architecture

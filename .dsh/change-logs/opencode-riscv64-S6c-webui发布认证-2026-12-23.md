@@ -54,11 +54,49 @@ npm error need auth This command requires you to be logged in to https://forgest
 - `--source ci`：工件只由 CI 产出，manifest 里那句 `source: ci` 保持诚实（日志会注明"stamping
   source=ci over a bundle this run did not build"）。
 
-## 5. 现在还没验证的那一格
+## 5. 结果：curl 一发成功（201），npm 从头到尾是错的
 
-**没有一次成功的真发布**，因此 `WEBUI_INTEGRITY` 仍是空串，`build.yml` 的 `webui` 作业也还没删。
-两条路都指向同一次运行：若 curl 路径成功 → pin 它的回读值、删掉 20~35 分钟的等待；若 curl 也被拒 →
-注册表的响应体会写明是认证、权限还是版本冲突，那是**最后一层**还需要人（在 Nexus 侧核对账号对
-`npm-riscv-local` 的发布权限）的地方，而不是继续在脚本里猜。
+第五次（复用上次 artifact、不重建）的日志：
+
+```
+[webui] npm 11.21.3, node v24.24.0, userconfig /home/runner/work/_temp/webui/.npmrc
+[webui] npm whoami could not confirm the credential:  npm error code ENEEDAUTH …
+npm error code ENEEDAUTH …                       ← npm publish
+[webui] uploading the same tarball with curl to hear the registry itself:
+[webui] curl PUT https://…/npm-riscv-local/opencode-web-archive -> 201
+[webui] the registry said: {"ok": true}
+```
+
+**上传成功**。npm 11.21.3 / node 24 那条路是客户端侧的问题，与凭据、权限、仓库都无关；同一份凭据、
+同一个 tarball、同一秒，curl 拿到 201。这也解释了前四次为什么"看起来像权限问题"：npm 的
+`need auth` 从来不区分。
+
+随后两点实测：
+
+1. **回读那次是假失败**。`npm view … dist.integrity` 在这个 Nexus 上返回空——它给的 packument 里
+   `dist` 只有 `tarball`，没有 `integrity`/`shasum`。我先前的读回断言把"注册表没这个字段"当成
+   "发布没成功"。已改为**下载注册表提供的 tarball 再算 sha512**（更严格，也是这个仓库支持的形式），
+   `dist.integrity` 只作兜底。
+2. **落地的东西是真的**。从组仓下载 `opencode-web-archive-2.6.3.tgz`：40,555,719 B（与 CI 日志
+   里 `npm notice integrity: sha512-DPo2UyJHYe5nL…` 完全一致），解包后
+   `webui_bundle.py check --expect-version 2.6.3` 通过，指纹 `sha256:6454bde0…`（与 CI 构建日志一致）。
+
+## 6. 收尾：pin 固定 + 交接作业退场
+
+- `packages/opencode/2.6.3/commands/fetch`：`WEBUI_INTEGRITY="sha512-DPo2UyJHYe5nLX8jxJMSMi6/XLsh
+  aeJafrm/3CM/NAs3Nd3MjDRGaPrZVb4dR3/wpvhl12DwKpn7hEDxGo0xWw=="`。
+- **用配方自己的代码验证**（不是另写一份）：把 `fetch_package` 与 `stage_webui` 从 `commands/fetch`
+  里原样取出，在 harness 里指向真实组仓跑了一遍 —— 下载 → sha512 比对 → 解包 →
+  `webui_bundle.py check` 全过，`200` 与 `198 asset(s)`、指纹一致。pin 为空时它按设计报
+  `no web UI bundle … WEBUI_REQUIRED=1` 并退出 1（两条分支都验过）。
+- `build.yml`：删除 x64 `webui` 作业与三个交接步骤，`build.needs` 退回 `[detect]`。**20~35 分钟的
+  等待消失**；`webui-publish.yml` 保留，供下一个版本首发或复用某次 run 的工件重发。
+- 门禁：727 单测 OK、actionlint 干净。
+
+## 7. 这条链上仍然靠人的地方
+
+只有一个：`dist.integrity` 缺失时以"下载后自算"为准，这意味着 pin 的可信度等于**下载那一刻**的通道
+（HTTPS + 组仓）。这在设计上是可接受的（fetch 自己也是这么下载的），但它意味着 pin 不是注册表签名的
+证词，而是"我下到的东西就是它"。
 
 门禁：729 单测 OK、actionlint 干净。
