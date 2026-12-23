@@ -1,6 +1,6 @@
 # Building the web UI archive for a riscv64 opencode payload
 
-> Decided 2026-12-22: the bundle is **embedded at build time** and produced in CI - see
+> Done since 2026-12-23: the bundle is **embedded at build time** and produced in CI - see
 > `.dsh/opencode迁移评估与计划草案-2026-12-18.md` §12. The pipeline now does this itself:
 > `scripts/build_webui.sh` is the driver (same steps as below, plus the stamping), and
 > `.github/workflows/build.yml` runs it in an x64 job and hands the result to the riscv64 build
@@ -28,8 +28,12 @@ build the UI where the tooling is, compile the riscv64 binary where the runtime 
 ## Steps
 
 ```bash
-# the automated path (what CI runs)
-scripts/build_webui.sh --out dist/     # -> dist/webui/ + dist/web-bundle.json
+# what CI runs (an x64 job in .github/workflows/build.yml)
+scripts/build_webui.sh --out dist/ --install-tools   # -> dist/webui/ + dist/web-bundle.json
+
+# publish it as the package fetch prefers (opencode-web-archive), then pin the digest
+scripts/build_webui.sh --from-dir dist/ --publish --dry-run   # prints WEBUI_INTEGRITY
+scripts/build_webui.sh --from-dir dist/ --publish             # needs NODE_AUTH_TOKEN
 
 # the by-hand path, if you want the stages separately
 # once, on an x64 Linux host
